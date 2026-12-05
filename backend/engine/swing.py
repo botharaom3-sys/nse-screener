@@ -1,0 +1,763 @@
+"""swing.py: the daily-chart swing screener of nse-day-scanner (NSE cash market, long only, delivery).
+
+For each stock it can say: where to buy (trigger), where the idea is wrong (stop), where to take
+profit (target), how long to give it (max hold), how many shares fit your risk limit, what the
+charges will eat, and WHY it was picked. The same rules run on history (`backtest`) so you can
+see how each setup actually behaved before you trust it.
+
+Pure functions, standard library only. Nothing here places an order.
+Not financial advice. A screen is a list of ideas that fit rules, not a prediction.
+"""
+import bisect
+import collections
+import csv
+import datetime
+import html
+import math
+import os
+
+import scanner as sc
+
+WARMUP = 210            # bars needed before any signal: 200-day average plus its 20-day slope
+MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7")     # setups that need an up-trending market and relative strength
+SETUP_LABEL = {
+    "BREAKOUT": "Breakout to a new high on heavy volume",
+    "PULLBACK": "Pullback to the 20-day average in a leader",
+    "NR7": "Narrow-range squeeze in a leader",
+    "RSI2": "Sharp dip in an up-trending stock (Connors RSI-2)",
+}
+
+
+# ---------------------------------------------------------------- bars
+def daily_bars(series, now_utc):
+    """Complete daily bars [{d,o,h,l,c,v}] oldest first. Today's bar is dropped until 15:30 IST.
+    A bar with a missing or impossible price is skipped (never guessed)."""
+    now = sc.to_ist(now_utc)
+    today_done = now.time() >= sc.CLOSE
+    cols = [series.get(k) for k in ("o", "h", "l", "c", "v")]
+    if any(x is None for x in cols[:4]):
+        return []
+    out = {}
+    for i, ts in enumerate(series["t"]):
+        o, h, l, c = (x[i] for x in cols[:4])
+        if None in (o, h, l, c) or min(o, h, l, c) <= 0 or h < l or h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9:
+            continue
+        d = sc.ts_to_ist(ts).date()
+        if d > now.date() or (d == now.date() and not today_done):
+            continue
+        v = cols[4][i] if cols[4] and cols[4][i] is not None else 0
+        out[d] = {"d": d, "o": float(o), "h": float(h), "l": float(l), "c": float(c), "v": float(v)}
+    return [out[k] for k in sorted(out)]
+
+
+# ---------------------------------------------------------------- indicators (arrays aligned to bars, None = not enough data)
+def sma_arr(a, n):
+    out, s = [None] * len(a), 0.0
+    for i, x in enumerate(a):
+        s += x
+        if i >= n:
+            s -= a[i - n]
+        if i >= n - 1:
+            out[i] = s / n
+    return out
+
+
+def ema_arr(a, n):
+    out = [None] * len(a)
+    if len(a) < n:
+        return out
+    k = 2.0 / (n + 1)
+    e = sum(a[:n]) / n
+    out[n - 1] = e
+    for i in range(n, len(a)):
+        e = a[i] * k + e * (1 - k)
+        out[i] = e
+    return out
+
+
+def atr_arr(h, l, c, n=14):
+    out = [None] * len(c)
+    if len(c) < n:
+        return out
+    tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, len(c))]
+    a = sum(tr[:n]) / n
+    out[n - 1] = a
+    for i in range(n, len(c)):
+        a = (a * (n - 1) + tr[i]) / n
+        out[i] = a
+    return out
+
+
+def rsi_arr(c, n=14):
+    out = [None] * len(c)
+    if len(c) < n + 1:
+        return out
+    g = [max(0.0, c[i] - c[i - 1]) for i in range(1, len(c))]
+    lo = [max(0.0, c[i - 1] - c[i]) for i in range(1, len(c))]
+    ag, al = sum(g[:n]) / n, sum(lo[:n]) / n
+    out[n] = 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    for k in range(n, len(g)):
+        ag = (ag * (n - 1) + g[k]) / n
+        al = (al * (n - 1) + lo[k]) / n
+        out[k + 1] = 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    return out
+
+
+def _roll(a, n, shift, minp, better):
+    out, dq = [None] * len(a), collections.deque()
+    minp = minp or n
+    for hi, x in enumerate(a):
+        while dq and better(x, a[dq[-1]]):
+            dq.pop()
+        dq.append(hi)
+        while dq[0] < hi - n + 1:
+            dq.popleft()
+        if min(hi + 1, n) >= minp and hi + shift < len(a):
+            out[hi + shift] = a[dq[0]]
+    return out
+
+
+def roll_max(a, n, shift=0, minp=None):
+    """out[i] = max of the n values ending at i - shift (shift=1 means 'the n days BEFORE today')."""
+    return _roll(a, n, shift, minp, lambda x, y: x >= y)
+
+
+def roll_min(a, n, shift=0, minp=None):
+    return _roll(a, n, shift, minp, lambda x, y: x <= y)
+
+
+def indicators(bars):
+    o = [b["o"] for b in bars]
+    h = [b["h"] for b in bars]
+    l = [b["l"] for b in bars]
+    c = [b["c"] for b in bars]
+    v = [b["v"] for b in bars]
+    rng = [h[i] - l[i] for i in range(len(bars))]
+    vol_prev = sma_arr(v, 50)
+    return {
+        "sma5": sma_arr(c, 5), "sma50": sma_arr(c, 50), "sma150": sma_arr(c, 150), "sma200": sma_arr(c, 200),
+        "ema20": ema_arr(c, 20), "atr": atr_arr(h, l, c, 14), "rsi14": rsi_arr(c, 14), "rsi2": rsi_arr(c, 2),
+        "hh252": roll_max(h, 252, minp=200), "ll252": roll_min(l, 252, minp=200),
+        "hh55p": roll_max(h, 55, shift=1), "ll5": roll_min(l, 5), "hi10c": roll_max(c, 10),
+        "rng7min": roll_min(rng, 7),
+        "vol50p": [None] + vol_prev[:-1] if vol_prev else [],     # average volume of the 50 days BEFORE each day
+        "tv20": sma_arr([c[i] * v[i] for i in range(len(bars))], 20),
+    }
+
+
+# ---------------------------------------------------------------- relative strength (momentum rank among the stocks in the run)
+def rs_raw_at(c, i):
+    if i < 126 or c[i - 63] <= 0 or c[i - 126] <= 0:
+        return None
+    return 0.5 * (c[i] / c[i - 63] - 1) + 0.5 * (c[i] / c[i - 126] - 1)
+
+
+def build_rs(bars_by_sym):
+    raw, by_date = {}, {}
+    for s, bars in bars_by_sym.items():
+        c = [b["c"] for b in bars]
+        arr = [None] * len(c)
+        for i in range(126, len(c)):
+            arr[i] = rs_raw_at(c, i)
+            if arr[i] is not None:
+                by_date.setdefault(bars[i]["d"], []).append(arr[i])
+        raw[s] = arr
+    for lst in by_date.values():
+        lst.sort()
+    return raw, by_date
+
+
+def rs_pct(raw, by_date, sym, i, d):
+    """0-100: the share of peers (stocks in this run, that day) whose 3/6-month momentum is lower."""
+    x = (raw.get(sym) or [None] * (i + 1))[i]
+    lst = by_date.get(d)
+    if x is None or not lst or len(lst) < 20:
+        return None
+    return 100.0 * bisect.bisect_left(lst, x) / len(lst)
+
+
+# ---------------------------------------------------------------- shared setup helpers
+def _tick_above(x):
+    return round(sc.tick(x, up=True) + sc.TICK, 2)
+
+
+def _levels(trigger, struct_stop, atr, rr, sw):
+    """Stop is never closer than min_stop_atr x ATR (noise) and the idea is dropped if it needs more than
+    max_stop_atr x ATR (poor reward for the risk). Returns (stop, target, risk) or None."""
+    stop = struct_stop
+    if trigger - stop < sw["min_stop_atr"] * atr:
+        stop = trigger - sw["min_stop_atr"] * atr
+    stop = sc.tick(stop)
+    risk = round(trigger - stop, 2)
+    if stop <= 0 or risk <= 0 or risk > sw["max_stop_atr"] * atr:
+        return None
+    return stop, sc.tick(trigger + rr * risk, up=True), risk
+
+
+def _liquid(bars, ind, i, f):
+    sw = f["swing"]
+    tv = ind["tv20"][i]
+    cap = sw.get("max_price") or f["capital"] * sw["max_position_pct"] / 100.0
+    return tv is not None and tv >= sw["min_traded_value"] and f["min_price"] <= bars[i]["c"] <= cap
+
+
+def stage2(bars, ind, i):
+    """Minervini-style trend template: 50 > 150 > 200-day averages, price above 150 and 200, the 200-day rising
+    for a month, price 30% above its 52-week low and within 25% of its 52-week high."""
+    c = bars[i]["c"]
+    s50, s150, s200 = ind["sma50"][i], ind["sma150"][i], ind["sma200"][i]
+    hh, ll = ind["hh252"][i], ind["ll252"][i]
+    if None in (s50, s150, s200, hh, ll) or i < 20 or ind["sma200"][i - 20] is None:
+        return False
+    return (c > s150 and c > s200 and s50 > s150 > s200 and s200 > ind["sma200"][i - 20]
+            and c >= 1.3 * ll and c >= 0.75 * hh)
+
+
+def _rs_ok(rs, f, force=False):
+    need = f["swing"].get("rs_min", 0)
+    return need <= 0 or rs is None or rs >= need
+
+
+def _sig(name, entry_type, trigger, stop, target, risk, valid, max_days, atr, reasons, exit_rule=None, use_target=True):
+    return {"setup": name, "entry_type": entry_type, "trigger": trigger, "stop": stop, "target": target,
+            "risk": risk, "valid_days": valid, "max_days": max_days, "exit_rule": exit_rule,
+            "use_target": use_target, "atr": round(atr, 4), "reasons": reasons}
+
+
+# ---------------------------------------------------------------- the four setups: (bars, ind, i, f, rs) -> signal dict or None
+def setup_breakout(bars, ind, i, f, rs=None):
+    b, sw = bars[i], f["swing"]
+    if not _liquid(bars, ind, i, f) or not stage2(bars, ind, i) or not _rs_ok(rs, f):
+        return None
+    level, vavg, atr, hh = ind["hh55p"][i], ind["vol50p"][i], ind["atr"][i], ind["hh252"][i]
+    if None in (level, vavg, atr, hh) or vavg <= 0 or atr <= 0:
+        return None
+    rng = b["h"] - b["l"]
+    vr = b["v"] / vavg
+    if (b["c"] <= level or vr < 1.5 or (rng > 0 and (b["c"] - b["l"]) / rng < 0.7)
+            or b["c"] - level > 1.5 * atr or b["c"] < 0.95 * hh or atr / b["c"] > 0.06):
+        return None
+    trigger = _tick_above(b["h"])
+    lv = _levels(trigger, min(b["l"], level) - 0.25 * atr, atr, 3.0, sw)
+    if not lv:
+        return None
+    stop, target, risk = lv
+    return _sig("BREAKOUT", "stop", trigger, stop, target, risk, 2, 15, atr, [
+        "Closed %.1f%% above its prior 55-day high (Rs %.2f) on %.1fx the 50-day average volume" % ((b["c"] / level - 1) * 100, level, vr),
+        "Closed in the top %.0f%% of the day's range" % (100 - (b["c"] - b["l"]) / rng * 100 if rng else 0),
+        "Trend template met: 50 > 150 > 200-day averages, 200-day rising, within %.0f%% of the 52-week high" % ((1 - b["c"] / hh) * 100)])
+
+
+def setup_pullback(bars, ind, i, f, rs=None):
+    b, sw = bars[i], f["swing"]
+    if not _liquid(bars, ind, i, f) or not stage2(bars, ind, i) or not _rs_ok(rs, f):
+        return None
+    ema20, s50, atr, r14, hi10, ll5 = ind["ema20"][i], ind["sma50"][i], ind["atr"][i], ind["rsi14"][i], ind["hi10c"][i], ind["ll5"][i]
+    if None in (ema20, s50, atr, r14, hi10, ll5) or i < 1 or atr <= 0:
+        return None
+    depth = (hi10 - b["c"]) / hi10
+    if (b["l"] > ema20 * 1.01 or b["c"] < s50 or depth < 0.03 or not 35 <= r14 <= 60
+            or not (b["c"] > b["o"] and b["c"] > bars[i - 1]["c"]) or atr / b["c"] > 0.06):
+        return None
+    trigger = _tick_above(b["h"])
+    lv = _levels(trigger, ll5 - 0.25 * atr, atr, 2.0, sw)
+    if not lv:
+        return None
+    stop, target, risk = lv
+    return _sig("PULLBACK", "stop", trigger, stop, target, risk, 3, 10, atr, [
+        "Pulled back %.1f%% from its 10-day closing high to the 20-day average (low Rs %.2f vs average Rs %.2f)" % (depth * 100, b["l"], ema20),
+        "Still above its 50-day average; RSI(14) is %.0f (not oversold, not stretched)" % r14,
+        "Turned up: green candle that closed above yesterday's close",
+        "Trend template met: 50 > 150 > 200-day averages, 200-day rising"])
+
+
+def setup_nr7(bars, ind, i, f, rs=None):
+    b, sw = bars[i], f["swing"]
+    if not _liquid(bars, ind, i, f) or not _rs_ok(rs, f) or i < 20:
+        return None
+    s50, s200, hh, atr, r7 = ind["sma50"][i], ind["sma200"][i], ind["hh252"][i], ind["atr"][i], ind["rng7min"][i]
+    if None in (s50, s200, hh, atr, r7, ind["sma200"][i - 20]) or atr <= 0:
+        return None
+    p = bars[i - 1]
+    if (not (b["c"] > s50 > s200 and s200 > ind["sma200"][i - 20]) or b["c"] < 0.85 * hh
+            or (b["h"] - b["l"]) > r7 + 1e-9 or not (b["h"] <= p["h"] and b["l"] >= p["l"]) or atr / b["c"] > 0.05):
+        return None
+    trigger = _tick_above(b["h"])
+    lv = _levels(trigger, b["l"] - 0.25 * atr, atr, 2.5, sw)
+    if not lv:
+        return None
+    stop, target, risk = lv
+    return _sig("NR7", "stop", trigger, stop, target, risk, 3, 8, atr, [
+        "Narrowest daily range of the last 7 days and an inside day (volatility squeeze)",
+        "Above rising 50 and 200-day averages, within %.0f%% of the 52-week high" % ((1 - b["c"] / hh) * 100)])
+
+
+def setup_rsi2(bars, ind, i, f, rs=None):
+    b, sw = bars[i], f["swing"]
+    if not _liquid(bars, ind, i, f):
+        return None
+    s200, s5, atr, r2 = ind["sma200"][i], ind["sma5"][i], ind["atr"][i], ind["rsi2"][i]
+    if None in (s200, s5, atr, r2) or atr <= 0:
+        return None
+    if not (b["c"] > s200 and b["c"] < s5 and r2 < sw["rsi2_below"]):
+        return None
+    stop = sc.tick(b["c"] - 2.5 * atr)
+    risk = round(b["c"] - stop, 2)
+    if stop <= 0 or risk <= 0:
+        return None
+    target = sc.tick(max(s5, b["c"] + 0.5 * atr), up=True)    # shown as a guide; the rule exit below decides
+    return _sig("RSI2", "open", None, stop, target, risk, 1, 6, atr, [
+        "RSI(2) is %.1f: a sharp 1-2 day dip (below %.0f)" % (r2, sw["rsi2_below"]),
+        "Still above its 200-day average (Rs %.2f), so the dip is inside an up-trend" % s200,
+        "Exit rule: sell at a close above the 5-day average (Rs %.2f now), or at the stop, or after the time limit" % s5],
+        exit_rule="sma5", use_target=False)
+
+
+SETUPS = collections.OrderedDict([("BREAKOUT", setup_breakout), ("PULLBACK", setup_pullback),
+                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2)])
+
+
+# ---------------------------------------------------------------- market regime (Nifty 50)
+def regime_series(index_bars):
+    """{date: True/False}: True when the index closed above its 200-day average with the 50-day above it."""
+    c = [b["c"] for b in index_bars]
+    s50, s200 = sma_arr(c, 50), sma_arr(c, 200)
+    return {b["d"]: (s200[i] is not None and c[i] > s200[i] and s50[i] > s200[i]) for i, b in enumerate(index_bars)}
+
+
+def regime_label(index_bars):
+    if len(index_bars) < 200:
+        return "UNKNOWN", None
+    c = [b["c"] for b in index_bars]
+    s50, s200 = sma_arr(c, 50)[-1], sma_arr(c, 200)[-1]
+    if c[-1] > s200 and s50 > s200:
+        return "UP", c[-1]
+    if c[-1] < s200:
+        return "DOWN", c[-1]
+    return "MIXED", c[-1]
+
+
+# ---------------------------------------------------------------- one trade, replayed on daily bars (used by backtest AND journal)
+def simulate(bars, ind, sig, i, f):
+    """Replay a signal made at the close of bars[i]. Conservative on purpose:
+      * stop and target in the same bar -> the stop counts;
+      * a gap through the stop fills at the open (worse than the stop), a gap past the target fills at the open;
+      * a buy-stop that gaps far above its trigger (more than chase_atr x ATR) is skipped, not chased.
+    Returns {"status": EXPIRED | PENDING | OPEN | CLOSED, ...}. Days are counted with the entry day as day 1."""
+    sw, n = f["swing"], len(bars)
+    atr, stop = sig["atr"], sig["stop"]
+    k0 = None
+    if sig["entry_type"] == "open":
+        if i + 1 >= n:
+            return {"status": "PENDING"}
+        entry = bars[i + 1]["o"]
+        if entry > bars[i]["c"] + sw["chase_atr"] * atr or entry <= stop:
+            return {"status": "EXPIRED", "why": "opened too far from the signal close"}
+        k0 = i + 1
+    else:
+        last = min(i + sig["valid_days"], n - 1)
+        for k in range(i + 1, last + 1):
+            if bars[k]["h"] >= sig["trigger"]:
+                entry = max(sig["trigger"], bars[k]["o"])
+                if entry > sig["trigger"] + sw["chase_atr"] * atr:
+                    return {"status": "EXPIRED", "why": "gapped too far above the trigger"}
+                k0 = k
+                break
+        if k0 is None:
+            return {"status": "EXPIRED" if i + sig["valid_days"] <= n - 1 else "PENDING"}
+    risk = entry - stop
+    if risk <= 0:
+        return {"status": "EXPIRED", "why": "entry at or below the stop"}
+    base = {"entry": round(entry, 2), "entry_index": k0, "entry_date": bars[k0]["d"].isoformat(), "risk": round(risk, 4)}
+    for j in range(k0, n):
+        b = bars[j]
+        days = j - k0 + 1
+        px = why = None
+        if b["l"] <= stop:
+            px, why = (min(stop, b["o"]) if j > k0 else stop), "stop"
+        elif sig["use_target"] and sig["target"] and b["h"] >= sig["target"]:
+            px, why = (max(sig["target"], b["o"]) if j > k0 else sig["target"]), "target"
+        elif sig["exit_rule"] == "sma5" and ind["sma5"][j] is not None and b["c"] > ind["sma5"][j]:
+            px, why = b["c"], "rule"
+        elif days >= sig["max_days"]:
+            px, why = b["c"], "time"
+        if px is not None:
+            return dict(base, status="CLOSED", exit=round(px, 2), exit_index=j, exit_date=b["d"].isoformat(),
+                        reason=why, days=days, **_r_multiples(entry, px, risk, sw))
+    return dict(base, status="OPEN", days=n - k0)
+
+
+def _r_multiples(entry, px, risk, sw):
+    cost = entry * (sw["cost_roundtrip_pct"] + 2 * sw["slippage_pct_per_side"]) / 100.0
+    return {"R": round((px - entry) / risk, 3), "R_net": round((px - entry - cost) / risk, 3)}
+
+
+# ---------------------------------------------------------------- backtest and statistics
+def _control_trade(bars, ind, sig, eligible, f, rng):
+    """A matched control for one real trade: the SAME stock on a random day that is in the same kind of up-trend,
+    with the same stop distance (in ATR), the same reward-to-risk, the same time limit and exit rule.
+    The only thing missing is the setup's own pattern. If the setup cannot beat this, it has no edge of its own."""
+    if not eligible:
+        return None
+    ref = sig["trigger"] if sig["entry_type"] == "stop" else None
+    k = sig["risk"] / sig["atr"]
+    rr = ((sig["target"] - ref) / sig["risk"]) if (ref is not None and sig["use_target"]) else None
+    for _ in range(6):
+        j = eligible[rng.randrange(len(eligible))]
+        atr = ind["atr"][j]
+        if j >= len(bars) - 1 or not atr:
+            continue
+        b = bars[j]
+        base = _tick_above(b["h"]) if sig["entry_type"] == "stop" else b["c"]
+        stop = sc.tick(base - k * atr)
+        risk = round(base - stop, 2)
+        if stop <= 0 or risk <= 0:
+            continue
+        target = sc.tick(base + (rr or 1.0) * risk, up=True)
+        c = dict(sig, trigger=base if sig["entry_type"] == "stop" else None, stop=stop, target=target, risk=risk, atr=round(atr, 4))
+        t = simulate(bars, ind, c, j, f)
+        if t["status"] == "CLOSED":
+            return t
+    return None
+
+
+def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=None, seed=12345):
+    """Run every setup over every day of every stock's history; one open trade per stock per setup.
+    Returns {setup: [trade dicts]}. regime: {date: bool}, applied to the momentum setups only.
+    If `controls` is a dict it is filled with {setup: [matched control trades]} (see _control_trade)."""
+    import random
+    rng = random.Random(seed)
+    raw, by_date = build_rs(bars_by_sym)
+    out = {name: [] for name in SETUPS if not only or name in only}
+    if controls is not None:
+        controls.update({name: [] for name in out})
+    for sn, (sym, bars) in enumerate(bars_by_sym.items()):
+        if len(bars) < WARMUP + 20:
+            continue
+        ind = indicators(bars)
+        if controls is not None:
+            s2 = [i for i in range(WARMUP, len(bars) - 1) if stage2(bars, ind, i)]
+            up = [i for i in range(WARMUP, len(bars) - 1) if ind["sma200"][i] is not None and bars[i]["c"] > ind["sma200"][i]]
+        for name in out:
+            fn, nxt = SETUPS[name], WARMUP
+            for i in range(WARMUP, len(bars) - 1):
+                if i < nxt:
+                    continue
+                d = bars[i]["d"]
+                if regime is not None and name in MOMENTUM and not regime.get(d, True):
+                    continue
+                sig = fn(bars, ind, i, f, rs_pct(raw, by_date, sym, i, d))
+                if not sig:
+                    continue
+                t = simulate(bars, ind, sig, i, f)
+                if t["status"] == "CLOSED":
+                    t.update(symbol=sym, setup=name, signal_date=d.isoformat())
+                    out[name].append(t)
+                    nxt = t["exit_index"] + 1
+                    if controls is not None:
+                        pool = s2 if name in MOMENTUM else up
+                        if regime is not None and name in MOMENTUM:
+                            pool = [j for j in pool if regime.get(bars[j]["d"], True)]
+                        c = _control_trade(bars, ind, sig, pool, f, rng)
+                        if c:
+                            controls[name].append(c)
+                elif t["status"] in ("OPEN", "PENDING"):
+                    nxt = len(bars)
+                else:
+                    nxt = i + 1
+        if progress and (sn + 1) % 25 == 0:
+            progress("  %d of %d stocks tested" % (sn + 1, len(bars_by_sym)))
+    return out
+
+
+def _mean(x):
+    return sum(x) / len(x) if x else None
+
+
+def _tdiff(a, b):
+    """Welch t-statistic for mean(a) - mean(b)."""
+    if len(a) < 2 or len(b) < 2:
+        return None
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    va = sum((x - ma) ** 2 for x in a) / (len(a) - 1)
+    vb = sum((x - mb) ** 2 for x in b) / (len(b) - 1)
+    se = math.sqrt(va / len(a) + vb / len(b))
+    return (ma - mb) / se if se > 0 else None
+
+
+def stats(trades, controls=None):
+    """Everything in R (multiples of the risk taken), net of the cost assumptions in config.
+    With controls: also the edge over matched random-day trades in the same kind of trend."""
+    n = len(trades)
+    if not n:
+        return {"n": 0}
+    r = [t["R_net"] for t in trades]
+    wins, losses = [x for x in r if x > 0], [x for x in r if x <= 0]
+    m = sum(r) / n
+    sd = math.sqrt(sum((x - m) ** 2 for x in r) / (n - 1)) if n > 1 else 0.0
+    ordered = sorted(trades, key=lambda t: t["signal_date"])
+    half = n // 2
+    a, b = [t["R_net"] for t in ordered[:half]], [t["R_net"] for t in ordered[half:]]
+    streak = cur = 0
+    for t in ordered:
+        cur = cur + 1 if t["R_net"] <= 0 else 0
+        streak = max(streak, cur)
+    cr = [t["R_net"] for t in (controls or [])]
+    edge = round(m - sum(cr) / len(cr), 3) if len(cr) >= 2 else None
+    et = _tdiff(r, cr)
+    return {"n": n, "control_n": len(cr), "control_exp_R": round(sum(cr) / len(cr), 3) if cr else None,
+            "edge_R": edge, "edge_t": round(et, 2) if et is not None else None,
+            "win_pct": round(100.0 * len(wins) / n, 1), "exp_R": round(m, 3),
+            "avg_win_R": round(_mean(wins), 2) if wins else 0.0, "avg_loss_R": round(_mean(losses), 2) if losses else 0.0,
+            "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
+            "t": round(m / (sd / math.sqrt(n)), 2) if sd > 0 else None,
+            "exp_first_half": round(_mean(a), 3) if a else None, "exp_second_half": round(_mean(b), 3) if b else None,
+            "avg_days": round(sum(t["days"] for t in trades) / n, 1), "worst_losing_streak": streak,
+            "by_exit": {k: sum(1 for t in trades if t["reason"] == k) for k in ("target", "stop", "rule", "time")},
+            "first_signal": ordered[0]["signal_date"], "last_signal": ordered[-1]["signal_date"]}
+
+
+def verdict(st, f):
+    """PASSED needs: a real sample; a positive result after costs in BOTH halves of the history; and a result that
+    beats matched random-day trades in the same trend (edge t above the bar), so a rising market alone cannot pass it.
+    It means 'did not fail these checks on past data', not 'will work'."""
+    sw = f["swing"]
+    if not st or st.get("n", 0) == 0:
+        return "UNTESTED"
+    if (st["n"] >= sw["min_trades_to_pass"] and st["exp_R"] > 0 and (st["exp_first_half"] or 0) > 0
+            and (st["exp_second_half"] or 0) > 0 and (st.get("edge_R") or 0) > 0 and (st.get("edge_t") or 0) >= sw["min_t_to_pass"]):
+        return "PASSED"
+    return "TOO FEW TRADES" if st["n"] < sw["min_trades_to_pass"] else "NOT PASSED"
+
+
+# ---------------------------------------------------------------- charges and planning
+def delivery_charges(buy, sell, qty, ch):
+    """Rough round-trip cost of a delivery (CNC) trade. The flat depository charge matters on small trades."""
+    b, s = buy * qty, sell * qty
+    brokerage = sum(min(t * ch["brokerage_pct"] / 100.0, ch["brokerage_cap"]) for t in (b, s))
+    stt = (b + s) * ch["stt_pct"] / 100.0
+    exch = (b + s) * ch["exchange_pct"] / 100.0
+    sebi = (b + s) * ch["sebi_per_crore"] / 1e7
+    stamp = b * ch["stamp_buy_pct"] / 100.0
+    gst = (brokerage + exch + sebi) * ch["gst_pct"] / 100.0
+    return round(brokerage + stt + exch + sebi + stamp + gst + ch["dp_per_sell"], 2)
+
+
+def add_trading_days(d, n):
+    """Weekends skipped. NSE holidays are not built in, so a holiday makes the real date one day later."""
+    while n > 0:
+        d += datetime.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def plan_pick(sym, sig, bars, ind, i, f, rs, evidence):
+    """Turn a signal into a full plan: order, size, charges, dates, reasons, rank score."""
+    sw, b = f["swing"], bars[i]
+    ref = sig["trigger"] if sig["entry_type"] == "stop" else b["c"]
+    risk = round(ref - sig["stop"], 2)
+    reward = round(sig["target"] - ref, 2)
+    sd = b["d"]
+    first = add_trading_days(sd, 1)
+    valid_until = add_trading_days(sd, sig["valid_days"])
+    z = sc.size_position(ref, sig["stop"], f["capital"], f["max_loss_per_trade"], sw["max_position_pct"])
+    shares = z["shares"] if z else 0
+    ch = f["delivery_charges"]
+    c_t = delivery_charges(ref, sig["target"], shares, ch) if shares else 0.0
+    c_s = delivery_charges(ref, sig["stop"], shares, ch) if shares else 0.0
+    gross_t = reward * shares
+    share = (c_t / gross_t) if gross_t > 0 else None
+    status = "OK"
+    if shares < 1:
+        status = "SKIP: one share already risks more than your Rs %.0f limit, or costs more than your cash limit" % f["max_loss_per_trade"]
+    elif share is not None and share > sw["max_charge_share"]:
+        status = "SKIP: charges would take %.0f%% of the profit at target" % (share * 100)
+    # rank score 0-100: a sort key, NOT a probability
+    hh = ind["hh252"][i] or b["c"]
+    vavg = ind["vol50p"][i]
+    vr = (b["v"] / vavg) if vavg else 1.0
+    risk_pct = risk / ref * 100.0
+    score = (0.35 * (rs if rs is not None else 50.0)
+             + 20.0 * max(0.0, 1 - (1 - b["c"] / hh) / 0.25)
+             + 20.0 * min(1.0, vr / 3.0)
+             + 15.0 * min(1.0, (reward / risk) / 3.0)
+             + 10.0 * max(0.0, min(1.0, 1 - (risk_pct - 3) / 7.0)))
+    if sig["entry_type"] == "stop":
+        entry_text = "BUY only if it trades above Rs %.2f (buy-stop), by %s" % (sig["trigger"], valid_until.isoformat())
+    else:
+        entry_text = "BUY at the open on %s, skip if it opens above Rs %.2f" % (first.isoformat(), b["c"] + sw["chase_atr"] * sig["atr"])
+    rule = ("Sell on a close above the 5-day average (about Rs %.2f now), or at the stop, or by day %d" % (ind["sma5"][i], sig["max_days"])
+            if sig["exit_rule"] == "sma5" else "Target Rs %.2f, stop Rs %.2f, or exit by day %d, whichever comes first" % (sig["target"], sig["stop"], sig["max_days"]))
+    return {"symbol": sym, "setup": sig["setup"], "setup_label": SETUP_LABEL[sig["setup"]], "signal_date": sd.isoformat(),
+            "close": round(b["c"], 2), "entry_type": sig["entry_type"], "trigger": sig["trigger"], "entry_ref": round(ref, 2),
+            "entry_text": entry_text, "stop": sig["stop"], "target": sig["target"], "target_is_guide": not sig["use_target"],
+            "risk_per_share": risk, "risk_pct": round(risk_pct, 2), "reward_risk": round(reward / risk, 2),
+            "valid_days": sig["valid_days"], "valid_until": valid_until.isoformat(), "max_days": sig["max_days"],
+            "review_by": add_trading_days(first, sig["max_days"] - 1).isoformat(), "exit_rule": sig["exit_rule"], "rule_text": rule,
+            "atr": sig["atr"], "shares": shares, "cost": z["cost"] if z else 0.0, "max_loss": z["max_loss"] if z else 0.0,
+            "charges_if_target": c_t, "charges_if_stop": c_s,
+            "net_if_target": round(gross_t - c_t, 2) if shares else 0.0, "net_if_stop": round(-risk * shares - c_s, 2) if shares else 0.0,
+            "rs": None if rs is None else round(rs), "vol_ratio": round(vr, 2), "score": round(score, 1),
+            "evidence": evidence, "reasons": sig["reasons"], "status": status}
+
+
+# ---------------------------------------------------------------- liquidity ranking and RS from the cheap first pass
+def liquid_rank(data, symbols, f):
+    """Stage 1 (closes only). Returns [(traded_value, sym)] most liquid first, after the price/liquidity filters."""
+    sw, out = f["swing"], []
+    cap = sw.get("max_price") or f["capital"] * sw["max_position_pct"] / 100.0
+    for s in symbols:
+        ser = data.get(s)
+        if not ser:
+            continue
+        meta = ser.get("meta") or {}
+        price = meta.get("regularMarketPrice")
+        vol = meta.get("regularMarketVolume")
+        if price is None:
+            cl = [c for c in ser["c"] if c is not None]
+            price = cl[-1] if cl else None
+        if price is None or price < f["min_price"] or price > cap:
+            continue
+        tv = price * vol if vol else 0.0
+        if vol is not None and tv < sw["min_traded_value"] / 5.0:     # a loose floor: the 20-day test happens later
+            continue
+        out.append((tv, s))
+    out.sort(reverse=True)
+    return out
+
+
+# ---------------------------------------------------------------- paper journal for swing trades
+JCOLS = ["id", "signal_date", "symbol", "setup", "entry_type", "trigger", "stop", "target", "use_target", "exit_rule",
+         "valid_days", "max_days", "atr", "shares", "status", "entry_date", "entry", "exit_date", "exit", "exit_reason",
+         "days", "gross_pnl", "charges", "net_pnl", "max_loss"]
+JNUM = {"trigger", "stop", "target", "atr", "entry", "exit", "gross_pnl", "charges", "net_pnl", "max_loss"}
+
+
+def jload(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        for k in ("id", "valid_days", "max_days", "shares", "days"):
+            r[k] = int(r[k]) if r.get(k, "") != "" else None
+        for k in JNUM:
+            r[k] = float(r[k]) if r.get(k, "") != "" else None
+        r["use_target"] = r.get("use_target") == "True"
+    return rows
+
+
+def jsave(path, rows):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=JCOLS, extrasaction="ignore")
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in JCOLS})
+
+
+def jadd(rows, pick, f):
+    """(row, None) or (None, why). Refuses a second open idea in the same stock and more than max_open_positions."""
+    if pick["status"] != "OK":
+        return None, pick["status"]
+    live = [r for r in rows if r["status"] in ("PENDING", "OPEN")]
+    if any(r["symbol"] == pick["symbol"] for r in live):
+        return None, "%s already has a live paper idea" % pick["symbol"]
+    if len(live) >= f["swing"]["max_open_positions"]:
+        return None, "already %d live paper ideas (max_open_positions)" % len(live)
+    if any(r["symbol"] == pick["symbol"] and r["signal_date"] == pick["signal_date"] for r in rows):
+        return None, "%s from this screen is already logged" % pick["symbol"]
+    row = {"id": max([r["id"] for r in rows] or [0]) + 1, "signal_date": pick["signal_date"], "symbol": pick["symbol"],
+           "setup": pick["setup"], "entry_type": pick["entry_type"], "trigger": pick["trigger"], "stop": pick["stop"],
+           "target": pick["target"], "use_target": not pick["target_is_guide"], "exit_rule": pick["exit_rule"] or "",
+           "valid_days": pick["valid_days"], "max_days": pick["max_days"], "atr": pick["atr"], "shares": pick["shares"],
+           "status": "PENDING", "max_loss": pick["max_loss"]}
+    rows.append(row)
+    return row, None
+
+
+def jsettle(row, bars, f):
+    """Replay a logged idea on the daily bars. Returns an update dict (status may stay PENDING / OPEN)."""
+    idx = {b["d"].isoformat(): k for k, b in enumerate(bars)}
+    i = idx.get(row["signal_date"])
+    if i is None:
+        return {}, "no bar for the signal date %s" % row["signal_date"]
+    ind = indicators(bars)
+    sig = {"setup": row["setup"], "entry_type": row["entry_type"], "trigger": row["trigger"], "stop": row["stop"],
+           "target": row["target"], "use_target": row["use_target"], "exit_rule": row["exit_rule"] or None,
+           "valid_days": row["valid_days"], "max_days": row["max_days"], "atr": row["atr"]}
+    t = simulate(bars, ind, sig, i, f)
+    if t["status"] == "CLOSED":
+        gross = round((t["exit"] - t["entry"]) * row["shares"], 2)
+        ch = delivery_charges(t["entry"], t["exit"], row["shares"], f["delivery_charges"])
+        return {"status": "CLOSED", "entry_date": t["entry_date"], "entry": t["entry"], "exit_date": t["exit_date"],
+                "exit": t["exit"], "exit_reason": t["reason"], "days": t["days"], "gross_pnl": gross, "charges": ch,
+                "net_pnl": round(gross - ch, 2)}, None
+    if t["status"] == "OPEN":
+        return {"status": "OPEN", "entry_date": t["entry_date"], "entry": t["entry"], "days": t["days"]}, None
+    if t["status"] == "EXPIRED":
+        return {"status": "EXPIRED", "exit_reason": t.get("why", "never triggered")}, None
+    return {}, None
+
+
+def jsummary(rows):
+    closed = [r for r in rows if r["status"] == "CLOSED"]
+    out = {"ideas": len(rows), "pending": sum(1 for r in rows if r["status"] == "PENDING"),
+           "open": sum(1 for r in rows if r["status"] == "OPEN"), "expired": sum(1 for r in rows if r["status"] == "EXPIRED"),
+           "closed": len(closed)}
+    if closed:
+        wins = [r for r in closed if r["net_pnl"] > 0]
+        out.update({"wins": len(wins), "win_rate": round(100.0 * len(wins) / len(closed), 1),
+                    "gross": round(sum(r["gross_pnl"] for r in closed), 2), "charges": round(sum(r["charges"] for r in closed), 2),
+                    "net": round(sum(r["net_pnl"] for r in closed), 2),
+                    "avg_days": round(sum(r["days"] for r in closed) / len(closed), 1),
+                    "by_setup": {s: round(sum(r["net_pnl"] for r in closed if r["setup"] == s), 2) for s in sorted({r["setup"] for r in closed})}})
+    return out
+
+
+# ---------------------------------------------------------------- HTML report (one file, no internet needed)
+def _e(x):
+    return html.escape(str(x))
+
+
+def render_html(doc):
+    rows = []
+    for k, p in enumerate(doc["picks"], 1):
+        ev = p.get("evidence")
+        ev_txt = ("%s: %d trades, %+.2fR per trade (edge over control %s), win %.0f%%, edge t %s"
+                  % (ev["verdict"], ev["n"], ev["exp_R"], "%+.2fR" % ev["edge_R"] if ev.get("edge_R") is not None else "n/a",
+                     ev["win_pct"], ev.get("edge_t") if ev.get("edge_t") is not None else "n/a")
+                  if ev and ev.get("n") else "UNTESTED on your data (run: python run.py swing-backtest)")
+        cls = "ok" if p["status"] == "OK" else "skip"
+        rows.append(
+            "<tr class='%s'><td>%d</td><td><b>%s</b><br><small>%s</small></td><td>%s<br><small>%s</small></td>"
+            "<td>%s</td><td>Rs %.2f<br><small>%.1f%% below entry</small></td><td>Rs %.2f%s<br><small>R:R 1:%.1f</small></td>"
+            "<td>%d days<br><small>review by %s</small></td><td>%s</td><td>%s</td><td>%.0f<br><small>RS %s</small></td></tr>"
+            "<tr class='why %s'><td></td><td colspan='8'><small><b>Why:</b> %s<br><b>Plan:</b> %s<br><b>Evidence:</b> %s<br>%s</small></td></tr>"
+            % (cls, k, _e(p["symbol"]), _e(p["setup_label"]), _e(p["entry_text"]), _e("signal day " + p["signal_date"] + ", close Rs %.2f" % p["close"]),
+               "" if p["entry_type"] == "open" else "stop-buy", p["stop"], p["risk_pct"], p["target"],
+               " (guide)" if p["target_is_guide"] else "", p["reward_risk"], p["max_days"], _e(p["review_by"]),
+               ("%d sh = Rs %.0f<br><small>risk Rs %.0f</small>" % (p["shares"], p["cost"], p["max_loss"])) if p["shares"] else "<small>cannot size</small>",
+               ("if target Rs %+.0f<br>if stop Rs %+.0f<br><small>after ~Rs %.0f charges</small>" % (p["net_if_target"], p["net_if_stop"], p["charges_if_target"])) if p["shares"] else "-",
+               p["score"], "-" if p["rs"] is None else p["rs"], cls,
+               _e("; ".join(p["reasons"])), _e(p["rule_text"]), _e(ev_txt), "" if p["status"] == "OK" else "<b>" + _e(p["status"]) + "</b>"))
+    body = "".join(rows) or "<tr><td colspan='10'>No stock met the rules today. That is a normal result: do not force a trade.</td></tr>"
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Swing screen %(date)s</title><style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--line:#ddd;--ok:#eefaf0;--skip:#f4f4f4;--warn:#fff4e0}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e8e8e8;--mut:#a0a0a0;--line:#333;--ok:#16261b;--skip:#202225;--warn:#33280f}}
+body{font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:16px}
+h1{font-size:20px;margin:0 0 4px}.box{border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin:10px 0}
+.warn{background:var(--warn)}table{border-collapse:collapse;width:100%%}th,td{border:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:left}
+tr.ok{background:var(--ok)}tr.skip{background:var(--skip);opacity:.8}small{color:var(--mut)}.wrap{overflow-x:auto}
+</style></head><body><h1>Swing screen for %(date)s</h1>
+<div class="box">Market: <b>%(regime)s</b>%(regnote)s. Universe: %(universe)d stocks, %(ranked)d checked in detail. Data: Yahoo Finance daily bars as of the close of %(date)s.
+Orders are for the NEXT sessions: check each price in your broker before acting.</div>
+<div class="box warn">Screening ideas that fit stated rules, not advice or a prediction. Stops can fill worse than shown (gaps). Targets are not promises.
+Past statistics use today's NSE list (survivorship bias) and free data. Paper trade first. If you share any pick with a client, it is a research recommendation under SEBI's rules: keep the rationale, disclosures and records your registration requires.</div>
+<div class="wrap"><table><tr><th>#</th><th>Stock / setup</th><th>Entry</th><th>Type</th><th>Stop</th><th>Target</th><th>Duration</th><th>Size</th><th>Net outcome</th><th>Score</th></tr>%(body)s</table></div>
+<p><small>Score (0-100) ranks today's ideas by relative strength, nearness to the 52-week high, volume, reward-to-risk and tightness of risk. It is a sort key, not a probability.
+Generated %(gen)s IST.</small></p></body></html>""" % {
+        "date": _e(doc["signal_date"]), "regime": _e(doc["regime"]), "regnote": _e(doc.get("regime_note", "")),
+        "universe": doc["counts"]["universe"], "ranked": doc["counts"]["detailed"], "body": body, "gen": _e(doc["as_of"])}

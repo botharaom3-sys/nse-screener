@@ -1,0 +1,7 @@
+# secrets and local data: never share or commit these
+upstox_token.json
+upstox_app.json
+data/cache/
+output/
+journal/
+__pycache__/

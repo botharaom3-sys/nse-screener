@@ -1,0 +1,2 @@
+# NSE market holidays, one date per line (YYYY-MM-DD). Add the year's holidays from nseindia.com so the site does not call a holiday "open".
+# 2026-12-25

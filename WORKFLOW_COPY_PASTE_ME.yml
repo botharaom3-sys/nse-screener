@@ -1,0 +1,92 @@
+name: screener
+
+on:
+  schedule:
+    - cron: "0 11 * * 1-5"        # 16:30 IST, Mon-Fri: swing scan after the close
+    - cron: "*/15 4-9 * * 1-5"    # 09:30-15:45 IST, Mon-Fri: intraday scan about every 15 minutes (GitHub may start it a few minutes late)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to scan"
+        default: both
+        type: choice
+        options: [both, swing, intraday]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install SQLAlchemy==2.1.9
+      # keep the previous results between runs (an intraday run must not erase the last swing scan)
+      - uses: actions/cache@v4
+        with:
+          path: site/data
+          key: sitedata-${{ github.run_id }}
+          restore-keys: sitedata-
+      - name: Decide what to scan
+        id: m
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 11 * * 1-5" ]; then
+            echo "mode=swing" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=intraday" >> "$GITHUB_OUTPUT"
+          fi
+      - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
+      - name: Summarise the scan
+        id: chk
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          def rd(n):
+              try:
+                  return json.load(open(os.path.join("site", "data", n)))
+              except Exception:
+                  return None
+          m = rd("meta.json") or {}
+          e = m.get("errors", {})
+          def line(part, fname, key):
+              doc = rd(fname)
+              if part in e:
+                  return "FAILED - " + str(e[part])
+              if doc is None:
+                  return "no result yet" + ((" - " + str(m.get("intraday_note"))) if part == "intraday" and m.get("intraday_note") else "")
+              return "ok - %d ideas, data as of %s" % (len(doc.get("recs", [])), doc.get(key))
+          for part, f, k in (("swing", "swing.json", "signal_date"), ("intraday", "intraday.json", "data_as_of")):
+              print("%s_msg=%s" % (part, line(part, f, k).replace("\n", " ").replace("\r", " ")[:180]))
+          PY
+      - name: "RESULT swing: ${{ steps.chk.outputs.swing_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT intraday: ${{ steps.chk.outputs.intraday_msg }}"
+        if: always()
+        run: "true"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

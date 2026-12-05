@@ -1,0 +1,180 @@
+"""One-click swing screen: the notebook's four setups (BREAKOUT, PULLBACK, NR7, RSI2) plus trend/momentum/weekly confirmation, risk checks and ranking."""
+import datetime
+import types
+from typing import Callable, Dict, List, Optional
+
+from .. import engine_bridge as eb
+from .. import settings_store as ss
+from .. import ta
+from . import market
+
+sc, swing, up, run = eb.sc, eb.swing, eb.up, eb.engine_run
+IST = datetime.timedelta(hours=5, minutes=30)
+
+
+def weekly_closes(bars: List[Dict]) -> List[float]:
+    out, last = [], None
+    for b in bars:
+        key = b["d"].isocalendar()[:2]
+        if key != last:
+            out.append(b["c"])
+            last = key
+        else:
+            out[-1] = b["c"]
+    return out
+
+
+def weekly_trend(bars: List[Dict]) -> Dict:
+    wc = weekly_closes(bars)
+    s10, s30 = ta.sma(wc, 10)[-1], ta.sma(wc, 30)[-1]
+    if s10 is None or s30 is None:
+        return {"label": "UNKNOWN", "text": "not enough weekly history"}
+    c = wc[-1]
+    if c > s10 > s30:
+        return {"label": "UP", "text": "weekly close %.2f above its 10-week (%.2f) and 30-week (%.2f) averages" % (c, s10, s30)}
+    if c < s30:
+        return {"label": "DOWN", "text": "weekly close %.2f is below its 30-week average (%.2f)" % (c, s30)}
+    return {"label": "MIXED", "text": "weekly close %.2f is between its 10-week (%.2f) and 30-week (%.2f) averages" % (c, s10, s30)}
+
+
+def enrich(p: Dict, bars: List[Dict], ind: Dict, f: Dict, settings: Dict) -> Dict:
+    i = len(bars) - 1
+    c = [b["c"] for b in bars]
+    h = [b["h"] for b in bars]
+    l = [b["l"] for b in bars]
+    adx, pdi, mdi = ta.adx(h, l, c, 14)
+    stl, std = ta.supertrend(h, l, c, 10, 3.0)
+    macd_line, macd_sig, hist = ta.macd(c)
+    wk = weekly_trend(bars)
+    rsi = ind["rsi14"][i]
+    ref = p["entry_ref"]
+    atr = p["atr"]
+    # support / resistance from confirmed 5-bar swing points over the last year
+    res, sup = [], []
+    for j in range(max(2, i - 252), i - 2):
+        if h[j] == max(h[j - 2:j + 3]):
+            res.append(h[j])
+        if l[j] == min(l[j - 2:j + 3]):
+            sup.append(l[j])
+    hh = ind["hh252"][i]
+    if hh:
+        res.append(hh)
+    above = [x for x in res if x > ref * 1.001]
+    below = [x for x in sup + [ind["sma50"][i] or 0, ind["ema20"][i] or 0] if 0 < x < ref]
+    next_res = min(above) if above else None
+    next_sup = max(below) if below else None
+    tv = p["target"]
+    t1 = sc.tick(ref + 0.5 * (tv - ref), up=True)
+    lo = p["trigger"] if p["entry_type"] == "stop" else p["close"]
+    hi = sc.tick(lo + f["swing"]["chase_atr"] * atr, up=True)
+    adx_v = adx[i]
+    trend = 0.5 * (min(1.0, max(0.0, ((adx_v or 0) - 15) / 20.0)) if (pdi[i] or 0) > (mdi[i] or 0) else 0.0) + 0.5 * (1.0 if std[i] == 1 else 0.0)
+    macd_ok = hist[i] is not None and hist[i] > 0 and (hist[i - 1] is None or hist[i] >= hist[i - 1])
+    rsi_s = 1.0 if 50 <= rsi <= 70 else 0.5 if rsi > 70 else 0.3 if rsi >= 40 else 0.0
+    mom = 0.5 * (1.0 if macd_ok else 0.0) + 0.5 * rsi_s
+    htf = {"UP": 1.0, "MIXED": 0.4, "DOWN": 0.0, "UNKNOWN": 0.4}[wk["label"]]
+    ext = 100 * (0.4 * trend + 0.3 * mom + 0.3 * htf)
+    rank = round(0.6 * p["score"] + 0.4 * ext, 1)
+    tech = [
+        "Daily trend: close %.2f vs 20-day EMA %.2f, 50-day %.2f, 200-day %.2f" % (c[i], ind["ema20"][i], ind["sma50"][i], ind["sma200"][i]),
+        "Weekly: " + wk["text"],
+        "RSI(14) %.0f; MACD histogram %s; ADX %.0f (+DI %s -DI)" % (rsi, "positive" if (hist[i] or 0) > 0 else "negative", adx_v or 0, ">" if (pdi[i] or 0) > (mdi[i] or 0) else "<"),
+        "Supertrend (10,3) is %s" % ("up" if std[i] == 1 else "down"),
+        "Volume %.1fx its 50-day average; relative strength rank %s of 100" % (p["vol_ratio"], "n/a" if p["rs"] is None else p["rs"]),
+        ("Next resistance Rs %.2f (%.1fR away)" % (next_res, (next_res - ref) / p["risk_per_share"])) if next_res else "No resistance above on the 1-year chart",
+        ("Nearest support Rs %.2f" % next_sup) if next_sup else "No close support found",
+    ]
+    p.update(name=p.get("name", p["symbol"]), direction="BUY", current_price=p["close"], entry_low=lo, entry_high=hi, target1=t1, target2=tv,
+             strategy=p["setup_label"], timeframe="Daily (weekly confirmation)", technical=tech, explanation=" ".join(p["reasons"]),
+             holding="up to %d trading days (review by %s)" % (p["max_days"], p["review_by"]), weekly=wk["label"], adx=round(adx_v or 0, 1),
+             supertrend="UP" if std[i] == 1 else "DOWN", rsi=round(rsi, 1), next_resistance=next_res, next_support=next_sup,
+             engine_score=p["score"], confirm_score=round(ext, 1), score=rank, confidence=rank,
+             confidence_note="Rank score 0-100 (60% the notebook's rank score, 40% trend/momentum/weekly confirmation). NOT a probability of success.")
+    return p
+
+
+def run_screen(client, now_utc, settings: Dict, progress: Callable[[str], None] = lambda m: None, sync: bool = True, evidence: Optional[Dict] = None) -> Dict:
+    f = ss.engine_config(settings, sc)
+    a = types.SimpleNamespace(symbols=None, limit=None, no_sync=not sync)
+    progress("Loading daily history (only missing days are fetched)...")
+    bars_by, like, idx, info = run.swing_data_upstox(a, f, client, now_utc, swing.WARMUP + 5)
+    try:
+        market.sync_bank_nifty(client, now_utc)
+    except up.AuthError:
+        raise
+    except sc.ScanError:
+        pass
+    inst = {i["symbol"]: i["name"] for i in up.load_instruments(eb.cache_dir(), now_utc)}
+    doc = screen_loaded(bars_by, like, idx, info, now_utc, settings, inst, progress, evidence)
+    doc["source"] = "Upstox (daily cache)"
+    return doc
+
+
+def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict, progress: Callable[[str], None] = lambda m: None, evidence: Optional[Dict] = None) -> Dict:
+    """Data-source independent: daily bars already loaded (Upstox cache or Yahoo) -> ranked, risk-checked swing ideas."""
+    f = ss.engine_config(settings, sc)
+    sw = f["swing"]
+    raw, by_date = swing.build_rs(like)
+    regime, level = swing.regime_label(idx) if idx else ("UNKNOWN", None)
+    if evidence is None:
+        evidence = swing_evidence()
+    newest = max(b[-1]["d"] for b in bars_by.values())
+    expected = up.expected_session(now_utc)
+    picks, skipped = [], []
+    progress("Checking %d liquid stocks against the four setups..." % len(bars_by))
+    for s, bars in bars_by.items():
+        if bars[-1]["d"] != newest:
+            continue
+        i = len(bars) - 1
+        ind = swing.indicators(bars)
+        rs = swing.rs_pct(raw, by_date, s, len(like[s]) - 1, like[s][-1]["d"]) if s in like else None
+        for name, fn in swing.SETUPS.items():
+            if regime == "DOWN" and sw["regime_filter"] and name in swing.MOMENTUM:
+                continue
+            sig = fn(bars, ind, i, f, rs)
+            if not sig:
+                continue
+            p = swing.plan_pick(s, sig, bars, ind, i, f, rs, evidence.get(name))
+            p["name"] = names.get(s, s)
+            if p["status"] != "OK":
+                skipped.append({"symbol": s, "setup": name, "reason": p["status"]})
+                continue
+            if p["reward_risk"] < settings["risk"]["min_rr"]:
+                skipped.append({"symbol": s, "setup": name, "reason": "reward/risk 1:%.2f is below your minimum 1:%.2f" % (p["reward_risk"], settings["risk"]["min_rr"])})
+                continue
+            p = enrich(p, bars, ind, f, settings)
+            if p["weekly"] == "DOWN" and name in swing.MOMENTUM:
+                skipped.append({"symbol": s, "setup": name, "reason": "weekly trend is down (no higher-time-frame confirmation)"})
+                continue
+            if settings["swing"]["only_passed"] and (p.get("evidence") or {}).get("verdict") != "PASSED":
+                skipped.append({"symbol": s, "setup": name, "reason": "its back-test has not PASSED (only_passed is on)"})
+                continue
+            picks.append(p)
+    picks.sort(key=lambda p: (-p["score"], p["symbol"]))
+    cap = settings["risk"]["max_recommendations"]
+    for p in picks[cap:]:
+        skipped.append({"symbol": p["symbol"], "setup": p["setup"], "reason": "below the top %d (max_recommendations)" % cap})
+    picks = picks[:cap]
+    for n, p in enumerate(picks, 1):
+        p["n"] = n
+    note = {"UP": "Nifty above a rising 200-day average: all setups allowed", "MIXED": "Nifty is between its averages: be selective",
+            "DOWN": "Nifty is below its 200-day average: breakout, pullback and squeeze setups are off; only the RSI-2 dip setup runs" if sw["regime_filter"] else "regime filter is off",
+            "UNKNOWN": "the Nifty chart is not cached yet, so no regime check was applied"}[regime]
+    stale = newest < expected
+    return {"kind": "swing", "status": "ok", "signal_date": newest.isoformat(), "data_as_of": newest.isoformat(), "computed_at": (now_utc + IST).isoformat(timespec="seconds"),
+            "regime": regime, "regime_note": note, "recs": picks, "skipped": skipped[:60], "stale": stale,
+            "stale_note": ("The newest daily candle is %s but the latest completed session is %s. Run again; these ideas may be out of date." % (newest, expected)) if stale else "",
+            "counts": dict(info, picks=len(picks), skipped=len(skipped)), "message": "%d swing ideas for the close of %s." % (len(picks), newest)}
+
+
+def swing_evidence() -> Dict:
+    """Back-test evidence per setup from the last swing back-test (the notebook's swing_stats.json), if one has been run."""
+    import json
+    import os
+    p = os.path.join(eb.output_dir(), "swing_stats.json")
+    try:
+        with open(p, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return {k: dict(v.get("stats", {}), verdict=v.get("verdict")) for k, v in (doc.get("setups") or {}).items()}

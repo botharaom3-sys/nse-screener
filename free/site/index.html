@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<title>NSE Screener (free edition)</title>
+<style>
+:root{--bg:#0b1020;--panel:#121a30;--panel2:#18223d;--line:#243052;--text:#e6ebf7;--muted:#8e9bbd;--green:#22c58b;--red:#ef5b6b;--amber:#f0b429;--blue:#4c8dff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#17224a 0,var(--bg) 55%);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:var(--blue);text-decoration:none}h1,h2,h3{margin:0}.wrap{max-width:1240px;margin:0 auto;padding:14px 16px 60px}
+.muted,.note{color:var(--muted)}.note{font-size:12px}.green{color:var(--green)}.red{color:var(--red)}.amber{color:var(--amber)}.mono{font-variant-numeric:tabular-nums}
+.card{background:linear-gradient(180deg,var(--panel),#0f1730);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(4,1fr)}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
+.stat .l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.07em}.stat .v{font-size:24px;font-weight:800}
+.pill{display:inline-flex;gap:6px;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--panel2)}
+.pill.buy{background:var(--green);color:#04201a;border-color:var(--green)}.pill.sell{background:var(--red);color:#2a0610;border-color:var(--red)}
+.pill.delay,.pill.stale{background:var(--amber);color:#2a1d00;border-color:var(--amber)}.pill.cur{background:#7db4ff;color:#04101d;border-color:#7db4ff}.pill.old{background:#2a3454}
+.banner{border-radius:12px;padding:10px 14px;margin:10px 0;border:1px solid var(--line)}.banner.warn{background:#2b2410;border-color:#6b5a1f;color:#ffe08a}.banner.bad{background:#2c141b;border-color:#7a2c37;color:#ffb3bd}.banner.info{background:#12223f;border-color:#2b4a85;color:#b9d3ff}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:7px 12px;border-radius:10px;font-weight:700;cursor:pointer;font-size:13px}.btn:hover{border-color:var(--blue)}
+table{width:100%;border-collapse:collapse}th{text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.07em;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}td{padding:9px 8px;border-bottom:1px solid #1a2442;vertical-align:top}
+tr.click{cursor:pointer}tr.click:hover td{background:#16203d}tr.detail td{background:#0e1630}.sym{font-weight:800;font-size:15px}.co{color:var(--muted);font-size:12px}
+.bar{height:6px;border-radius:4px;background:#202b4d;overflow:hidden;min-width:60px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--green))}
+.tw{overflow-x:auto}ul{margin:6px 0;padding-left:18px}details>summary{cursor:pointer;color:var(--muted);font-weight:600;margin:8px 0}
+@media(max-width:900px){.grid{grid-template-columns:1fr 1fr}}
+@media(max-width:640px){thead{display:none}table,tbody,tr,td{display:block;width:100%}tr.click{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-bottom:10px;background:#101936}
+td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;text-align:right}td::before{content:attr(data-l);color:var(--muted);font-size:11px;text-transform:uppercase;text-align:left;flex:0 0 38%}tr.detail{display:block}tr.detail td{display:block;text-align:left}tr.detail td::before{content:none}}
+</style>
+</head>
+<body><div class="wrap" id="app"><div class="muted" style="margin-top:30px">Loading…</div></div>
+<script>
+"use strict";
+const IST = "Asia/Kolkata";
+let META = {}, INTRA = null, SWING = null;
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v); }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+}
+const fmt = (x, d = 2) => (x == null || Number.isNaN(x) ? "-" : Number(x).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }));
+const rs = (x) => (x == null ? "-" : "₹" + Math.round(x).toLocaleString("en-IN"));
+
+function nowIst() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, weekday: "short" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  const h24 = parseInt(p.hour, 10) % 24;
+  return { date: `${p.year}-${p.month}-${p.day}`, minutes: h24 * 60 + parseInt(p.minute, 10), wd: p.weekday, text: `${p.year}-${p.month}-${p.day} ${String(h24).padStart(2, "0")}:${p.minute}` };
+}
+function marketState() {
+  const n = nowIst(), hol = (META.holidays || []);
+  if (n.wd === "Sat" || n.wd === "Sun") return { open: false, text: "CLOSED (weekend)" };
+  if (hol.includes(n.date)) return { open: false, text: "CLOSED (holiday)" };
+  if (n.minutes >= 555 && n.minutes < 930) return { open: true, text: "OPEN" };
+  return { open: false, text: n.minutes < 555 ? "CLOSED (before 09:15)" : "CLOSED (after 15:30)" };
+}
+function ageMin(iso) {            // iso like 2026-11-26T11:05 in IST
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(iso || "");
+  if (!m) return null;
+  return (Date.now() - Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 5, +m[5] - 30)) / 60000;
+}
+function lastSession() {          // most recent completed daily candle date (weekday rule + holiday list; after 17:00 IST today counts)
+  const n = nowIst(); const hol = META.holidays || [];
+  let d = new Date(n.date + "T00:00:00Z");
+  if (n.minutes < 1020) d = new Date(d.getTime() - 86400000);
+  for (let i = 0; i < 10; i++) { const wd = d.getUTCDay(), s = d.toISOString().slice(0, 10); if (wd !== 0 && wd !== 6 && !hol.includes(s)) return s; d = new Date(d.getTime() - 86400000); }
+  return null;
+}
+function freshIntraday() {
+  if (!INTRA) return { cls: "old", text: "No intraday result yet" };
+  const ms = marketState(), age = ageMin(INTRA.data_as_of), n = nowIst();
+  if (INTRA.data_as_of && INTRA.data_as_of.slice(0, 10) !== n.date) return { cls: "old", text: "OLD: from " + INTRA.data_as_of.replace("T", " ") + " IST. Not valid today." };
+  if (!ms.open) return { cls: "old", text: "Market closed: today's last ideas (data to " + INTRA.data_as_of.slice(11) + " IST), not live" };
+  if (age != null && age <= 60) return { cls: "delay", text: "DELAYED free data: to " + INTRA.data_as_of.slice(11) + " IST (" + Math.round(age) + " min old). Check your broker's live price." };
+  return { cls: "stale", text: "STALE: last updated " + INTRA.data_as_of.slice(11) + " IST (" + Math.round(age || 0) + " min ago)" };
+}
+function freshSwing() {
+  if (!SWING) return { cls: "old", text: "No swing result yet" };
+  const exp = lastSession();
+  if (exp && SWING.signal_date < exp) return { cls: "stale", text: "STALE: built on the close of " + SWING.signal_date + "; latest session is " + exp };
+  return { cls: "cur", text: "As of the close of " + SWING.signal_date + " (daily data, not live prices)" };
+}
+
+function csv(rows, cols, name) {
+  const esc = (v) => { v = Array.isArray(v) ? v.join("; ") : v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const text = "\ufeff" + [cols.map((c) => esc(c[1])), ...rows.map((r) => cols.map((c) => esc(r[c[0]])))].map((r) => r.join(",")).join("\r\n");
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+const ICOLS = [["symbol", "Stock"], ["name", "Company"], ["direction", "Direction"], ["entry", "Entry"], ["stop", "Stop-loss"], ["target1", "Target 1"], ["target2", "Target 2"], ["rr1", "R:R T1"], ["rr2", "R:R T2"], ["shares", "Quantity"], ["max_loss", "Risk Rs"], ["score", "Rank score (not a probability)"], ["strategy", "Strategy"], ["timeframe", "Timeframe"], ["data_as_of", "Data as of"], ["reason", "Reason"]];
+const SCOLS = [["symbol", "Stock"], ["name", "Company"], ["direction", "Direction"], ["current_price", "Last close"], ["entry_low", "Entry from"], ["entry_high", "Entry to"], ["stop", "Stop-loss"], ["target1", "Target 1"], ["target2", "Target 2"], ["reward_risk", "R:R"], ["shares", "Quantity"], ["max_loss", "Risk Rs"], ["score", "Rank score (not a probability)"], ["holding", "Holding"], ["strategy", "Strategy"], ["explanation", "Why"], ["signal_date", "Signal date"]];
+
+function dirPill(d) { return h("span", { class: "pill " + (d === "BUY" ? "buy" : "sell") }, d); }
+function scoreBar(v) { return h("div", { title: "Rank score 0-100. Not a probability of success." }, h("b", { class: "mono" }, Math.round(v)), h("div", { class: "bar" }, h("i", { style: "width:" + Math.max(2, Math.min(100, v)) + "%" }))); }
+function tvLink(sym) { return h("a", { href: "https://in.tradingview.com/chart/?symbol=NSE%3A" + encodeURIComponent(sym), target: "_blank", rel: "noopener" }, "Chart ↗"); }
+
+function table(recs, kind) {
+  const head = kind === "i" ? ["#", "Stock", "Dir", "Entry", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Strategy", "Why", ""]
+    : ["#", "Stock", "Dir", "Last close", "Entry range", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Hold", "Strategy", ""];
+  const rows = [];
+  for (const r of recs) {
+    const open = { v: false }; let det = null;
+    const tr = h("tr", { class: "click", onclick: () => { open.v = !open.v; if (open.v) { det = detail(r, kind, head.length); tr.after(det); } else if (det) det.remove(); } });
+    const cells = kind === "i" ? [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name)), dirPill(r.direction), fmt(r.entry), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.rr1, 1) + " / 1:" + fmt(r.rr2, 1), r.shares + " · " + rs(r.max_loss), scoreBar(r.score), r.strategy, h("span", { class: "note" }, r.reasons[0]), tvLink(r.symbol)]
+      : [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name)), dirPill(r.direction), fmt(r.current_price), fmt(r.entry_low) + " – " + fmt(r.entry_high), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.reward_risk, 1), r.shares + " · " + rs(r.max_loss), scoreBar(r.score), h("span", { class: "note" }, r.holding), h("div", {}, r.strategy, h("div", { class: "note" }, "weekly " + r.weekly)), tvLink(r.symbol)];
+    cells.forEach((c, i) => tr.append(h("td", { "data-l": head[i] }, c)));
+    rows.push(tr);
+  }
+  return h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, head.map((x) => h("th", {}, x)))), h("tbody", {}, rows)));
+}
+function detail(r, kind, span) {
+  const parts = [];
+  if (kind === "i") {
+    parts.push(h("b", {}, "Why it qualified"), h("ul", {}, r.reasons.map((x) => h("li", {}, x))));
+    parts.push(h("b", {}, "Rank score parts"), h("ul", {}, Object.entries(r.score_parts).map(([k, v]) => h("li", {}, k + ": " + fmt(v, 1) + " / " + r.score_max[k]))));
+    parts.push(h("div", { class: "row" }, Object.entries(r.checks).map(([k, v]) => h("span", { class: "pill" }, (v ? "✓ " : "✗ ") + k))));
+    parts.push(h("div", { class: "note", style: "margin-top:8px" }, "Plan: book half at Target 1 and move the stop to entry; exit the rest at Target 2 or by " + r.flat_by + ". Intraday trades must be closed the same day. Signal candle closed " + String(r.signal_time).slice(11, 16) + " IST. Buy " + r.shares + " shares (" + rs(r.cost) + ")."));
+  } else {
+    parts.push(h("b", {}, "Why it qualified"), h("ul", {}, r.reasons.map((x) => h("li", {}, x))), h("b", {}, "Technical picture"), h("ul", {}, r.technical.map((x) => h("li", {}, x))));
+    parts.push(h("div", { class: "note" }, r.entry_text + ". " + r.rule_text + " Buy " + r.shares + " shares (" + rs(r.cost) + ")."));
+  }
+  parts.push(h("div", { class: "note", style: "margin-top:6px" }, r.confidence_note));
+  return h("tr", { class: "detail" }, h("td", { colspan: span }, parts));
+}
+function skipped(list) {
+  if (!list || !list.length) return null;
+  return h("details", {}, h("summary", {}, list.length + " ideas were rejected (and why)"), h("ul", { class: "note" }, list.map((s) => h("li", {}, h("b", {}, s.symbol), (s.setup ? " · " + s.setup : "") + ": " + s.reason))));
+}
+function idxCard(name, d) {
+  if (!d) return h("div", { class: "card stat" }, h("div", { class: "l" }, name), h("div", { class: "muted" }, "no data"));
+  const col = d.direction === "BULLISH" ? "green" : d.direction === "BEARISH" ? "red" : "amber";
+  return h("div", { class: "card stat" }, h("div", { class: "l" }, name), h("div", { class: "row" }, h("span", { class: "v mono" }, fmt(d.last)), h("span", { class: "mono " + (d.change_pct >= 0 ? "green" : "red") }, (d.change_pct >= 0 ? "+" : "") + fmt(d.change_pct) + "%")), h("span", { class: "pill" }, h("b", { class: col }, d.direction)));
+}
+
+function render() {
+  const app = document.getElementById("app"); app.replaceChildren();
+  const ms = marketState(), fi = freshIntraday(), fs = freshSwing();
+  const ir = (INTRA && INTRA.recs) || [], sr = (SWING && SWING.recs) || [];
+  const gh = location.hostname.endsWith(".github.io") ? `https://github.com/${location.hostname.split(".")[0]}/${location.pathname.split("/")[1] || ""}/actions/workflows/screener.yml` : null;
+  app.append(h("div", { class: "row spread", style: "margin-top:8px" }, h("h1", {}, "NSE Screener ", h("span", { class: "pill" }, "free edition")),
+    h("div", { class: "row" }, h("span", { class: "pill" }, "Market " + ms.text), h("button", { class: "btn", onclick: load }, "↻ Reload"), gh && h("a", { class: "btn", href: gh, target: "_blank", rel: "noopener" }, "Run a fresh scan now ↗"))));
+  app.append(h("div", { class: "banner info" }, h("b", {}, "Free data: Yahoo Finance. "), "It is delayed and unofficial, so confirm every price in your broker before acting. Ideas are for research and paper trading, not advice. Rank scores are not probabilities."));
+  for (const [k, v] of Object.entries(META.errors || {})) app.append(h("div", { class: "banner bad" }, v, k === "settings" ? "" : " The previous result is still shown."));
+  app.append(h("div", { class: "note" }, "Site built " + (META.built_at || "-").replace("T", " ") + " IST · intraday scan " + (META.intraday_ran_at || "never").replace("T", " ") + " · swing scan " + (META.swing_ran_at || "never").replace("T", " ") + (META.settings ? " · capital " + rs(META.settings.capital) + ", max loss per idea " + rs(META.settings.max_loss_per_trade) : "")));
+  if (!gh && !SWING && !INTRA) app.append(h("div", { class: "banner warn" }, "No results yet: the first scan has not finished."));
+  const br = INTRA && INTRA.breadth;
+  app.append(h("div", { class: "grid", style: "margin-top:12px" }, idxCard("NIFTY 50", INTRA && INTRA.indices && INTRA.indices["NIFTY 50"]), idxCard("BANK NIFTY", INTRA && INTRA.indices && INTRA.indices["BANK NIFTY"]),
+    h("div", { class: "card stat" }, h("div", { class: "l" }, "Breadth (liquid stocks)"), h("div", { class: "row" }, h("span", { class: "v green" }, br ? br.bullish : "-"), h("span", { class: "v red" }, br ? br.bearish : "-")), h("div", { class: "note" }, "bullish / bearish: up or down on the day and beyond VWAP")),
+    h("div", { class: "card stat" }, h("div", { class: "l" }, "Matching your criteria"), h("div", { class: "v" }, ir.length + sr.length), h("div", { class: "note" }, ir.length + " intraday · " + sr.length + " swing"))));
+
+  const sec = (title, fresh, recs, cols, name, tbl, extra, skips) => h("section", { class: "card" }, h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, title),
+    h("div", { class: "row" }, h("span", { class: "pill " + fresh.cls }, fresh.text), recs.length ? h("button", { class: "btn", onclick: () => csv(recs.map((r) => ({ ...r, reason: (r.reasons || []).join(" | "), timeframe: r.timeframe })), cols, name) }, "Download CSV") : null)),
+    extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
+  app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
+    INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
+  app.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
+    SWING ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + SWING.regime + " — " + SWING.regime_note) : null, skipped(SWING && SWING.skipped)));
+  app.append(h("p", { class: "note", style: "margin-top:24px" }, "Click a row for the reasons and numbers behind it. Paper trading and the Upstox-powered intraday charts live in the full app; this free edition only publishes the lists."));
+}
+
+async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
+async function load() { [META, INTRA, SWING] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json")]); render(); }
+load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
+</script>
+</body></html>
