@@ -132,6 +132,8 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
         for name, fn in swing.SETUPS.items():
             if regime == "DOWN" and sw["regime_filter"] and name in swing.MOMENTUM:
                 continue
+            if settings["swing"]["require_regime_up"] and regime != "UP" and name in swing.MOMENTUM:
+                continue          # your rule: momentum and positional trades only when Nifty is in a clear up-trend
             sig = fn(bars, ind, i, f, rs)
             if not sig:
                 continue
@@ -156,6 +158,12 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
             if settings["swing"]["only_passed"] and (p.get("evidence") or {}).get("verdict") != "PASSED":
                 skipped.append({"symbol": s, "setup": name, "reason": "its back-test has not PASSED (only_passed is on)"})
                 continue
+            if name == "POSITIONAL":
+                verdict = (p.get("evidence") or {}).get("verdict")
+                p["horizon"] = "positional"
+                if verdict != "PASSED":
+                    p["watchlist"] = True
+                    p["watchlist_reason"] = "Back-test of this positional setup is '%s' (not PASSED), so this is a WATCHLIST idea for paper trading only, not a recommendation." % (verdict or "not run yet")
             picks.append(p)
     picks.sort(key=lambda p: (swing_research.GRADE_ORDER[p["research"]["grade"]], -p["score"], p["symbol"]))
     # diversification: two ideas that move together are one bet, so keep only the better one
@@ -163,20 +171,21 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
     for p in picks:
         r = rets.setdefault(p["symbol"], swing_research.returns(bars_by[p["symbol"]]))
         clash = None
-        for q in kept:
+        for q in [q for q in kept if bool(q.get("watchlist")) == bool(p.get("watchlist"))]:   # watchlist ideas are compared only with each other
             c = swing_research.correlation(r, rets.setdefault(q["symbol"], swing_research.returns(bars_by[q["symbol"]])))
-            if c is not None and c > sw["max_correlation"]:
+            if c is not None and c > settings["swing"]["max_correlation"]:
                 clash = (q["symbol"], c)
                 break
         if clash:
             skipped.append({"symbol": p["symbol"], "setup": p["setup"], "reason": "moves too closely with %s (correlation %.2f): holding both would be one bet" % clash})
         else:
             kept.append(p)
-    picks = kept
+    watch = [p for p in kept if p.get("watchlist")]
+    picks = [p for p in kept if not p.get("watchlist")]       # unproven positional ideas never take a recommendation slot
     cap = settings["risk"]["max_recommendations"]
     for p in picks[cap:]:
         skipped.append({"symbol": p["symbol"], "setup": p["setup"], "reason": "below the top %d (max_recommendations)" % cap})
-    picks = picks[:cap]
+    picks = picks[:cap] + watch[:cap]
     for n, p in enumerate(picks, 1):
         p["n"] = n
     note = {"UP": "Nifty above a rising 200-day average: all setups allowed", "MIXED": "Nifty is between its averages: be selective",
@@ -185,15 +194,16 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
     stale = newest < expected
     if regime != "UP" and settings["swing"]["require_regime_up"]:
         today = "STAND ASIDE: Nifty is not in a clear up-trend (%s), so momentum swing trades are switched off. Waiting is a position too." % regime
-    elif not picks:
+    elif not [p for p in picks if not p.get("watchlist")]:
         today = "NO TRADE: no stock passed every quality and risk check on this close."
     else:
-        n_a = sum(1 for p in picks if p["research"]["grade"] == "A")
-        today = "%d idea(s) passed: %d grade A, %d grade B. Read each research card before acting." % (len(picks), n_a, len(picks) - n_a)
+        real = [p for p in picks if not p.get("watchlist")]
+        n_a = sum(1 for p in real if p["research"]["grade"] == "A")
+        today = "%d idea(s) passed: %d grade A, %d grade B. Read each research card before acting." % (len(real), n_a, len(real) - n_a)
     return {"kind": "swing", "status": "ok", "today_verdict": today, "signal_date": newest.isoformat(), "data_as_of": newest.isoformat(), "computed_at": (now_utc + IST).isoformat(timespec="seconds"),
             "regime": regime, "regime_note": note, "recs": picks, "skipped": skipped[:60], "stale": stale,
             "stale_note": ("The newest daily candle is %s but the latest completed session is %s. Run again; these ideas may be out of date." % (newest, expected)) if stale else "",
-            "counts": dict(info, picks=len(picks), skipped=len(skipped)), "message": "%d swing ideas for the close of %s." % (len(picks), newest)}
+            "counts": dict(info, picks=len([p for p in picks if not p.get("watchlist")]), watchlist=len([p for p in picks if p.get("watchlist")]), skipped=len(skipped)), "message": "%d swing ideas (+%d positional watchlist) for the close of %s." % (len([p for p in picks if not p.get("watchlist")]), len([p for p in picks if p.get("watchlist")]), newest)}
 
 
 def swing_evidence() -> Dict:

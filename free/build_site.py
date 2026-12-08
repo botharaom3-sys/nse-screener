@@ -22,6 +22,7 @@ from app import engine_bridge as eb                         # noqa: E402
 from app import settings_store as ss                        # noqa: E402
 from app.services import market, swing_screen               # noqa: E402
 import yahoo_intraday                                       # noqa: E402
+import fno as fno_list                                      # noqa: E402
 
 sc, run, swing = eb.sc, eb.engine_run, eb.swing
 IST = datetime.timedelta(hours=5, minutes=30)
@@ -166,6 +167,9 @@ def main(argv=None):
     meta["market"] = market.market_status(now)
     meta["holidays"] = holidays
 
+    fno = fno_list.load(log)                                  # F&O stock list + lot sizes (NSE file, or the saved backup)
+    meta["fno"] = {"source": fno["source"], "note": fno["note"], "count": len(fno["symbols"])}
+    risk_cap = ss.effective_max_loss(settings)
     parts = ("swing", "intraday") if args.mode == "both" else (args.mode,)          # the back-test runs weekly on its own
     for part in parts:
         try:
@@ -177,11 +181,13 @@ def main(argv=None):
                 doc = {"message": "back-test of %d stocks done" % doc["stocks"]}
             elif part == "swing":
                 doc = build_swing(settings, now, args.pause, symbols, load_evidence(data_dir))
+                fno_list.tag(doc.get("recs", []), fno, risk_cap, "swing")
                 write_json(doc, os.path.join(data_dir, "swing.json"))
                 meta["swing_ran_at"] = (now + IST).isoformat(timespec="minutes")
             else:
                 doc = yahoo_intraday.run_intraday(settings, now, args.pause, log, symbols)
                 if doc.get("status") == "ok":
+                    fno_list.tag(doc.get("recs", []), fno, risk_cap, "intraday")
                     write_json(doc, os.path.join(data_dir, "intraday.json"))
                     meta["intraday_ran_at"] = (now + IST).isoformat(timespec="minutes")
                 else:

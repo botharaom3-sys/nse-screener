@@ -19,12 +19,13 @@ import os
 import scanner as sc
 
 WARMUP = 210            # bars needed before any signal: 200-day average plus its 20-day slope
-MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7")     # setups that need an up-trending market and relative strength
+MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL")     # setups that need an up-trending market and relative strength
 SETUP_LABEL = {
     "BREAKOUT": "Breakout to a new high on heavy volume",
     "PULLBACK": "Pullback to the 20-day average in a leader",
     "NR7": "Narrow-range squeeze in a leader",
     "RSI2": "Sharp dip in an up-trending stock (Connors RSI-2)",
+    "POSITIONAL": "Positional: 6-month high breakout in a leader (hold weeks, trail the 50-day average)",
 }
 
 
@@ -138,7 +139,7 @@ def indicators(bars):
         "sma5": sma_arr(c, 5), "sma50": sma_arr(c, 50), "sma150": sma_arr(c, 150), "sma200": sma_arr(c, 200),
         "ema20": ema_arr(c, 20), "atr": atr_arr(h, l, c, 14), "rsi14": rsi_arr(c, 14), "rsi2": rsi_arr(c, 2),
         "hh252": roll_max(h, 252, minp=200), "ll252": roll_min(l, 252, minp=200),
-        "hh55p": roll_max(h, 55, shift=1), "ll5": roll_min(l, 5), "hi10c": roll_max(c, 10),
+        "hh55p": roll_max(h, 55, shift=1), "hh126p": roll_max(h, 126, shift=1, minp=100), "ll5": roll_min(l, 5), "hi10c": roll_max(c, 10),
         "rng7min": roll_min(rng, 7),
         "vol50p": [None] + vol_prev[:-1] if vol_prev else [],     # average volume of the 50 days BEFORE each day
         "tv20": sma_arr([c[i] * v[i] for i in range(len(bars))], 20),
@@ -313,8 +314,36 @@ def setup_rsi2(bars, ind, i, f, rs=None):
         exit_rule="sma5", use_target=False)
 
 
+def setup_positional(bars, ind, i, f, rs=None):
+    """Positional (weeks to a few months): a leader closes above its prior 6-month high on heavy volume, close to its
+    52-week high, with a rising 50-day average and not stretched. Held while it stays above the 50-day average."""
+    b, sw = bars[i], f["swing"]
+    if i < 30 or not _liquid(bars, ind, i, f) or not stage2(bars, ind, i) or not _rs_ok(rs, f):
+        return None
+    level, vavg, atr, hh, s50 = ind["hh126p"][i], ind["vol50p"][i], ind["atr"][i], ind["hh252"][i], ind["sma50"][i]
+    s50_prev = ind["sma50"][i - 10]
+    if None in (level, vavg, atr, hh, s50, s50_prev) or vavg <= 0 or atr <= 0:
+        return None
+    rng = b["h"] - b["l"]
+    vr = b["v"] / vavg
+    if (b["c"] <= level or vr < 1.3 or rng <= 0 or (b["c"] - b["l"]) / rng < 0.7 or b["c"] - level > 1.5 * atr
+            or b["c"] < 0.97 * hh or atr / b["c"] > 0.05 or s50 <= s50_prev or b["c"] > 1.15 * s50):
+        return None
+    trigger = _tick_above(b["h"])
+    lv = _levels(trigger, min(b["l"], level) - 0.5 * atr, atr, 4.0, sw)
+    if not lv:
+        return None
+    stop, target, risk = lv
+    return _sig("POSITIONAL", "stop", trigger, stop, target, risk, 3, 60, atr, [
+        "Closed %.1f%% above its prior 6-month high (Rs %.2f) on %.1fx the 50-day average volume" % ((b["c"] / level - 1) * 100, level, vr),
+        "Within %.1f%% of its 52-week high, with a rising 50-day average (Rs %.2f) and a closing price not stretched (%.1f%% above it)" % ((1 - b["c"] / hh) * 100, s50, (b["c"] / s50 - 1) * 100),
+        "Trend template met: 50 > 150 > 200-day averages, 200-day rising",
+        "Positional exit: sell on a close below the 50-day average, at the stop, or after 60 trading days (the target is only a guide)"],
+        exit_rule="sma50", use_target=False)
+
+
 SETUPS = collections.OrderedDict([("BREAKOUT", setup_breakout), ("PULLBACK", setup_pullback),
-                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2)])
+                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional)])
 
 
 # ---------------------------------------------------------------- market regime (Nifty 50)
@@ -378,6 +407,8 @@ def simulate(bars, ind, sig, i, f):
         elif sig["use_target"] and sig["target"] and b["h"] >= sig["target"]:
             px, why = (max(sig["target"], b["o"]) if j > k0 else sig["target"]), "target"
         elif sig["exit_rule"] == "sma5" and ind["sma5"][j] is not None and b["c"] > ind["sma5"][j]:
+            px, why = b["c"], "rule"
+        elif sig["exit_rule"] == "sma50" and ind["sma50"][j] is not None and b["c"] < ind["sma50"][j]:
             px, why = b["c"], "rule"
         elif days >= sig["max_days"]:
             px, why = b["c"], "time"
@@ -588,7 +619,9 @@ def plan_pick(sym, sig, bars, ind, i, f, rs, evidence):
     else:
         entry_text = "BUY at the open on %s, skip if it opens above Rs %.2f" % (first.isoformat(), b["c"] + sw["chase_atr"] * sig["atr"])
     rule = ("Sell on a close above the 5-day average (about Rs %.2f now), or at the stop, or by day %d" % (ind["sma5"][i], sig["max_days"])
-            if sig["exit_rule"] == "sma5" else "Target Rs %.2f, stop Rs %.2f, or exit by day %d, whichever comes first" % (sig["target"], sig["stop"], sig["max_days"]))
+            if sig["exit_rule"] == "sma5" else
+            "Sell on a close below the 50-day average (about Rs %.2f now), or at the stop Rs %.2f, or after day %d. Target Rs %.2f is only a guide" % (ind["sma50"][i], sig["stop"], sig["max_days"], sig["target"])
+            if sig["exit_rule"] == "sma50" else "Target Rs %.2f, stop Rs %.2f, or exit by day %d, whichever comes first" % (sig["target"], sig["stop"], sig["max_days"]))
     return {"symbol": sym, "setup": sig["setup"], "setup_label": SETUP_LABEL[sig["setup"]], "signal_date": sd.isoformat(),
             "close": round(b["c"], 2), "entry_type": sig["entry_type"], "trigger": sig["trigger"], "entry_ref": round(ref, 2),
             "entry_text": entry_text, "stop": sig["stop"], "target": sig["target"], "target_is_guide": not sig["use_target"],
