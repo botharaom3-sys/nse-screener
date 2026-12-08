@@ -30,7 +30,10 @@ def derive_quotes(stage1: Dict, now_utc) -> Dict:
     cutoff = t.replace(second=0, microsecond=0, tzinfo=None)
     out = {}
     for sym, ser in stage1.items():
-        bars = [b for b in ip.bars_from_series(ser, cutoff) if b["start"].date() == t.date()]
+        try:
+            bars = [b for b in ip.bars_from_series(ser, cutoff) if b["start"].date() == t.date()]
+        except Exception:
+            continue
         if not bars:
             continue
         vol = sum(b["v"] for b in bars)
@@ -38,6 +41,45 @@ def derive_quotes(stage1: Dict, now_utc) -> Dict:
         meta = ser.get("meta") or {}
         out[sym] = {"symbol": sym, "last": bars[-1]["c"], "open": bars[0]["o"], "high": max(b["h"] for b in bars), "low": min(b["l"] for b in bars),
                     "prev_close": meta.get("previousClose") or meta.get("chartPreviousClose"), "volume": vol, "avg_price": (pv / vol) if vol else None}
+    return out
+
+
+def _has_volume(ser: Dict) -> bool:
+    v = ser.get("v")
+    return bool(v) and any(x for x in v)
+
+
+def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable[[str], None], top_n: int = 150) -> Dict:
+    """Yahoo's quick 'spark' pass can come back WITHOUT volume (which crashed the scan). If so, pick the stocks that moved most
+    today from price alone, then read their full 5-minute charts (which do carry volume) and use those instead."""
+    if any(_has_volume(s) for s in stage1.values()):
+        return stage1
+    f = settings["filters"]
+    ranked = []
+    for sym, ser in stage1.items():
+        closes = [c for c in (ser.get("c") or []) if c]
+        pc = (ser.get("meta") or {}).get("previousClose") or (ser.get("meta") or {}).get("chartPreviousClose")
+        if len(closes) < 3 or not pc:
+            continue
+        last = closes[-1]
+        if last < f["min_price"] or last > f["max_price"]:
+            continue
+        rng = (max(closes) - min(closes)) / last
+        ranked.append((abs(last / pc - 1) + rng, sym))
+    ranked.sort(reverse=True)
+    picks = [s for _, s in ranked[:top_n]]
+    log("Yahoo quick pass had no volume; reading full charts for the %d most active stocks..." % len(picks))
+    out = {}
+    for sym in picks:
+        try:
+            time.sleep(pause)
+            ser = sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "1d", "5m")), sym)
+            if _has_volume(ser):
+                out[sym] = ser
+        except Exception as e:                      # one bad stock must never stop the scan
+            log("  skip %s: %s" % (sym, e))
+    if not out:
+        raise sc.ScanError("Yahoo gave prices but no volume for any stock, so intraday ideas cannot be judged right now.")
     return out
 
 
@@ -70,6 +112,7 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
     stage1, failed, total = sc.fetch_spark(syms, "1d", "5m", pause, log=log)
     if not stage1:
         raise sc.ScanError("Yahoo returned no charts (%d of %d requests failed). If today is an NSE holiday there are none; otherwise Yahoo may be blocking this server." % (failed, total))
+    stage1 = enrich_with_volume(stage1, settings, pause, log)
     quotes = derive_quotes(stage1, now_utc)
     if not quotes:
         raise sc.ScanError("Yahoo returned charts but none with candles for today (holiday, or data not started).")

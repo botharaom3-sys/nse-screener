@@ -48,8 +48,10 @@ def bars_from_series(series: Dict, cutoff: Optional[datetime.datetime] = None) -
     """Engine/Upstox series dict (epoch seconds) -> list of complete 5-minute session bars in IST, oldest first."""
     ist = datetime.timedelta(hours=5, minutes=30)
     seen = {}
+    if not series or not series.get("t") or not series.get("c"):
+        return []
     for i, ts in enumerate(series.get("t", [])):
-        c = series["c"][i]
+        c = series["c"][i] if i < len(series["c"]) else None
         if c is None:
             continue
         start = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).replace(tzinfo=None) + ist
@@ -62,7 +64,7 @@ def bars_from_series(series: Dict, cutoff: Optional[datetime.datetime] = None) -
         o = series["o"][i] if series.get("o") else c
         if h is None or l is None or o is None or min(o, h, l, c) <= 0 or h < l:
             continue
-        seen[start] = {"start": start, "o": float(o), "h": float(h), "l": float(l), "c": float(c), "v": float(series["v"][i] or 0)}
+        seen[start] = {"start": start, "o": float(o), "h": float(h), "l": float(l), "c": float(c), "v": float((series.get("v") or [0] * (i + 1))[i] or 0)}
     return [seen[k] for k in sorted(seen)]
 
 
