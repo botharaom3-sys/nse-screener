@@ -34,7 +34,7 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false, FNO_I = null, FNO_S = null;
+let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -161,6 +161,28 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function journalSection() {
+  const sec_ = h("section", { class: "card" });
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Forward test: automatic paper-trading journal"), h("a", { class: "btn", href: "data/journal.csv", download: "journal.csv" }, "Download all (CSV)")));
+  if (!JRN || !JRN.summary) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "The journal starts with the next scan. Every idea shown on this page is logged automatically, then checked against what the market did afterwards.")); return sec_; }
+  const tr = Object.values(JRN.trades || {});
+  sec_.append(h("div", { class: "banner info" }, h("b", {}, "This is your own evidence. "), "Each idea is logged once and replayed on later prices with costs. R = multiples of the money risked (+1R means you made what you risked). Real money only makes sense after at least 30 closed trades with a positive average AFTER costs, and even then the range matters: if it includes zero, it is not proven. Updated " + String(JRN.updated || "").replace("T", " ") + " IST."));
+  const rowsS = JRN.summary.map((g) => h("tr", {}, h("td", { "data-l": "Group" }, h("b", {}, g.label)), h("td", { "data-l": "Logged" }, g.logged), h("td", { "data-l": "Waiting / open" }, g.open), h("td", { "data-l": "Never triggered" }, g.no_entry), h("td", { "data-l": "Closed" }, g.n),
+    h("td", { "data-l": "Won" }, g.n ? g.win_pct + "%" : "-"), h("td", { "data-l": "Avg R" }, g.n ? h("span", { class: g.avg_R > 0 ? "green" : "red" }, fmt(g.avg_R, 2)) : "-"),
+    h("td", { "data-l": "95% range" }, g.n > 1 && g.lo != null ? fmt(g.lo, 2) + " to " + fmt(g.hi, 2) : "-"), h("td", { "data-l": "Total R" }, g.n ? fmt(g.total_R, 1) : "-"), h("td", { "data-l": "Worst drawdown (R)" }, g.n ? fmt(g.max_dd_R, 1) : "-"),
+    h("td", { "data-l": "Status" }, h("span", { class: "pill" }, g.verdict))));
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Group", "Logged", "Waiting / open", "Never triggered", "Closed", "Won", "Avg R (after costs)", "95% range", "Total R", "Worst drawdown (R)", "Status"].map((x) => h("th", {}, x)))), h("tbody", {}, rowsS))));
+  const recent = tr.sort((a, b) => String(b.signal_time || b.signal_date).localeCompare(String(a.signal_time || a.signal_date))).slice(0, 40);
+  const stCls = (t) => (t.status === "CLOSED" ? ((t.R_net != null ? t.R_net : t.R) > 0 ? "green" : "red") : "");
+  const rowsR = recent.map((t) => h("tr", {}, h("td", { "data-l": "Signal" }, String(t.signal_time || t.signal_date).replace("T", " ")), h("td", { "data-l": "Stock" }, h("b", {}, t.symbol), t.best_rank ? " ★" : "", t.fno_only ? " (F&O only)" : ""),
+    h("td", { "data-l": "Type" }, t.kind === "intraday" ? "Intraday " + t.setup : (t.group === "positional_watch" ? "Positional watchlist" : t.setup)), h("td", { "data-l": "Dir" }, t.direction),
+    h("td", { "data-l": "Planned entry" }, fmt(t.entry_planned)), h("td", { "data-l": "Stop" }, fmt(t.stop)), h("td", { "data-l": "Target" }, fmt(t.target)),
+    h("td", { "data-l": "Status" }, t.status.replace("_", " ")), h("td", { "data-l": "Exit" }, t.status === "CLOSED" ? fmt(t.exit) + " (" + t.reason + ")" : (t.note || "")),
+    h("td", { "data-l": "Result R" }, t.status === "CLOSED" ? h("span", { class: stCls(t) }, fmt(t.R_net != null ? t.R_net : t.R, 2) + (t.R_net == null ? " gross" : "")) : "-")));
+  sec_.append(h("h3", { style: "font-size:14px;margin:14px 0 6px" }, "Latest 40 ideas"), h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Signal", "Stock", "Type", "Dir", "Planned entry", "Stop", "Target", "Status", "Exit", "Result R"].map((x) => h("th", {}, x)))), h("tbody", {}, rowsR))));
+  sec_.append(h("details", { style: "margin-top:10px" }, h("summary", { class: "note" }, "How results are worked out"), h("div", { class: "note", style: "white-space:pre-line;margin-top:6px" }, JRN.method || "")));
+  return sec_;
+}
 function backtestSection() {
   if (!BT) return h("section", { class: "card" }, h("h2", { style: "font-size:16px" }, "Back-test of the swing setups"), h("div", { class: "muted", style: "padding:8px 0" }, "The weekly back-test has not finished yet. It runs every Sunday morning (IST); until then every swing setup counts as unproven."));
   const rows = Object.entries(BT.setups).map(([k, v]) => { const s = v.stats; return h("tr", {}, h("td", { "data-l": "Setup" }, h("b", {}, v.label)), h("td", { "data-l": "Trades" }, s.n || 0), h("td", { "data-l": "Won" }, s.n ? s.win_pct + "%" : "-"),
@@ -221,12 +243,13 @@ function render() {
     FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
   if (fpo.length) app.append(sec("F&O positional opportunities", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
   if (fwl.length) app.append(sec("F&O positional WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
+  app.append(journalSection());
   app.append(backtestSection());
   app.append(h("p", { class: "note", style: "margin-top:24px" }, "Click a row for its research card: risk checks, money at risk, back-test, what to verify and when NOT to buy. Paper trading and the Upstox-powered intraday charts live in the full app; this free edition only publishes the lists."));
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json")]); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>

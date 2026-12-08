@@ -25,6 +25,8 @@ from app.services import market, swing_screen               # noqa: E402
 import yahoo_intraday                                       # noqa: E402
 import fno as fno_list                                      # noqa: E402
 import best_pick                                            # noqa: E402
+import forward_journal as journal                         # noqa: E402
+from app import intraday_plus as ip                         # noqa: E402
 
 sc, run, swing = eb.sc, eb.engine_run, eb.swing
 IST = datetime.timedelta(hours=5, minutes=30)
@@ -237,6 +239,14 @@ def main(argv=None):
         except Exception as e:                               # keep the old result, tell the page, never crash the deploy
             text = str(e).replace("Run: python run.py check", "Yahoo may be down or blocking this server; the next scheduled run will try again.")
             errors[part] = "%s scan failed: %s" % (part, text if isinstance(e, sc.ScanError) else "%s: %s [at %s]" % (type(e).__name__, text, where(e)))
+            log(traceback.format_exc())
+    if not symbols:
+        try:                                                  # automatic forward-test journal: log ideas, replay old ones
+            log(journal.update(data_dir, now, settings, ss.engine_config(settings, sc), sc, swing, ip, args.pause, log))
+            errors.pop("journal", None)
+            meta["journal_updated_at"] = (now + IST).isoformat(timespec="minutes")
+        except Exception as e:
+            errors["journal"] = "journal update failed: %s: %s [at %s]" % (type(e).__name__, e, where(e))
             log(traceback.format_exc())
     meta["last_ok"] = not errors
     write_json(meta, meta_path)
