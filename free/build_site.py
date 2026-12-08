@@ -24,6 +24,7 @@ from app import settings_store as ss                        # noqa: E402
 from app.services import market, swing_screen               # noqa: E402
 import yahoo_intraday                                       # noqa: E402
 import fno as fno_list                                      # noqa: E402
+import best_pick                                            # noqa: E402
 
 sc, run, swing = eb.sc, eb.engine_run, eb.swing
 IST = datetime.timedelta(hours=5, minutes=30)
@@ -149,6 +150,7 @@ def run_fno_part(part, settings, now, pause, fno, evidence):
         doc = yahoo_intraday.run_intraday(fs, now, pause, log, syms)
     if doc.get("status") == "ok":
         fno_list.as_lot(doc.get("recs", []), fno)
+        best_pick.mark(doc.get("recs", []), part, 3 if part == "swing" else 2)
         doc["fno_view"] = True
     return doc
 
@@ -206,12 +208,14 @@ def main(argv=None):
             elif part == "swing":
                 doc = build_swing(settings, now, args.pause, symbols, load_evidence(data_dir))
                 fno_list.tag(doc.get("recs", []), fno, risk_cap, "swing")
+                best_pick.mark(doc.get("recs", []), "swing", settings["swing"]["max_open_positions"])
                 write_json(doc, os.path.join(data_dir, "swing.json"))
                 meta["swing_ran_at"] = (now + IST).isoformat(timespec="minutes")
             else:
                 doc = yahoo_intraday.run_intraday(settings, now, args.pause, log, symbols)
                 if doc.get("status") == "ok":
                     fno_list.tag(doc.get("recs", []), fno, risk_cap, "intraday")
+                    best_pick.mark(doc.get("recs", []), "intraday", settings["risk"]["max_trades_per_day"])
                     write_json(doc, os.path.join(data_dir, "intraday.json"))
                     meta["intraday_ran_at"] = (now + IST).isoformat(timespec="minutes")
                 else:
