@@ -1,0 +1,126 @@
+name: screener
+
+on:
+  schedule:
+    - cron: "0 11 * * 1-5"        # 16:30 IST, Mon-Fri: swing scan after the close
+    - cron: "*/15 4-9 * * 1-5"    # 09:30-15:45 IST, Mon-Fri: intraday scan about every 15 minutes (GitHub may start it a few minutes late)
+    - cron: "30 3 * * 0"          # Sunday 09:00 IST: the weekly swing back-test (evidence for every trade card)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to scan"
+        default: both
+        type: choice
+        options: [both, swing, intraday, backtest]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install SQLAlchemy==2.1.9
+      # keep the previous results between runs (an intraday run must not erase the last swing scan)
+      - uses: actions/cache@v4
+        with:
+          path: site/data
+          key: sitedata-${{ github.run_id }}
+          restore-keys: sitedata-
+      - name: Decide what to scan
+        id: m
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 11 * * 1-5" ]; then
+            echo "mode=swing" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 3 * * 0" ]; then
+            echo "mode=backtest" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=intraday" >> "$GITHUB_OUTPUT"
+          fi
+      - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
+      - name: Summarise the scan
+        id: chk
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          def rd(n):
+              try:
+                  return json.load(open(os.path.join("site", "data", n)))
+              except Exception:
+                  return None
+          m = rd("meta.json") or {}
+          e = m.get("errors", {})
+          def line(part, fname, key):
+              doc = rd(fname)
+              if part in e:
+                  return "FAILED - " + str(e[part])
+              if doc is None:
+                  return "no result yet" + ((" - " + str(m.get("intraday_note"))) if part == "intraday" and m.get("intraday_note") else "")
+              extra = (" | " + str(doc.get("today_verdict"))[:90]) if (part == "swing" and not doc.get("recs") and doc.get("today_verdict")) else ""
+              return "ok - %d ideas, data as of %s%s" % (len(doc.get("recs", [])), doc.get(key), extra)
+          for part, f, k in (("swing", "swing.json", "signal_date"), ("intraday", "intraday.json", "data_as_of")):
+              print("%s_msg=%s" % (part, line(part, f, k).replace("\n", " ").replace("\r", " ")[:180]))
+          bt = rd("backtest.json")
+          if "backtest" in e:
+              bmsg = "FAILED - " + str(e["backtest"])
+          elif bt is None:
+              bmsg = "not run yet"
+          else:
+              bmsg = "ok - %d stocks; " % bt.get("stocks", 0) + ", ".join("%s %s (%s trades)" % (k2, v2.get("verdict"), v2.get("stats", {}).get("n")) for k2, v2 in bt.get("setups", {}).items())
+          print("backtest_msg=%s" % bmsg.replace("\n", " ").replace("\r", " ")[:180])
+          for k2 in ("BREAKOUT", "PULLBACK", "NR7", "RSI2"):
+              v2 = (bt or {}).get("setups", {}).get(k2)
+              if not v2:
+                  print("bt_%s=not run yet" % k2)
+                  continue
+              st2 = v2.get("stats", {})
+              print("bt_%s=n=%s won=%s%% avgR=%s random=%s edge=%s halves=%s/%s -> %s" % (k2, st2.get("n"), st2.get("win_pct"), st2.get("exp_R"), st2.get("control_exp_R"), st2.get("edge_R"), st2.get("exp_first_half"), st2.get("exp_second_half"), v2.get("verdict")))
+          PY
+      - name: "RESULT swing: ${{ steps.chk.outputs.swing_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT intraday: ${{ steps.chk.outputs.intraday_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT backtest: ${{ steps.chk.outputs.backtest_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT BREAKOUT: ${{ steps.chk.outputs.bt_BREAKOUT }}"
+        if: always()
+        run: "true"
+      - name: "RESULT PULLBACK: ${{ steps.chk.outputs.bt_PULLBACK }}"
+        if: always()
+        run: "true"
+      - name: "RESULT NR7: ${{ steps.chk.outputs.bt_NR7 }}"
+        if: always()
+        run: "true"
+      - name: "RESULT RSI2: ${{ steps.chk.outputs.bt_RSI2 }}"
+        if: always()
+        run: "true"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

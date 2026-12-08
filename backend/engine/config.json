@@ -1,0 +1,41 @@
+{
+  "capital": 15000,
+  "max_loss_per_trade": 150,
+  "max_position_pct": 100,
+  "min_price": 20,
+  "max_price": 3000,
+  "min_value": 2500000,
+  "no_entries_after": "15:00",
+  "flat_by": "15:10",
+  "max_trades_per_day": 2,
+  "max_daily_loss": 300,
+  "charges": {
+    "brokerage_pct": 0.03,
+    "brokerage_cap": 20,
+    "stt_sell_pct": 0.025,
+    "exchange_pct": 0.00297,
+    "sebi_per_crore": 10,
+    "stamp_buy_pct": 0.003,
+    "gst_pct": 18
+  },
+  "swing": {
+    "max_position_pct": 40,
+    "max_open_positions": 3,
+    "min_traded_value": 20000000,
+    "rs_min": 70,
+    "regime_filter": true,
+    "max_charge_share": 0.3,
+    "cost_roundtrip_pct": 0.25,
+    "slippage_pct_per_side": 0.1
+  },
+  "delivery_charges": {
+    "brokerage_pct": 0.0,
+    "dp_per_sell": 15.93
+  },
+  "data_source": "auto",
+  "upstox": {
+    "history_years": 6,
+    "max_requests_per_run": 1800,
+    "shortlist": 150
+  }
+}

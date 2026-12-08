@@ -1,0 +1,35 @@
+{
+  "risk": {
+    "capital": 15000,
+    "max_loss_per_trade": 150,
+    "max_daily_loss": 300,
+    "risk_pct": 1.0,
+    "min_rr": 1.5,
+    "max_recommendations": 5,
+    "max_position_pct": 100,
+    "max_trades_per_day": 2
+  },
+  "filters": {
+    "min_price": 20,
+    "max_price": 3000,
+    "min_value": 2500000
+  },
+  "intraday": {
+    "allow_short": true,
+    "shortlist": 60,
+    "min_confirmations": 5,
+    "atr_mult": 1.5,
+    "market_alignment": true
+  },
+  "swing": {
+    "rs_min": 80,
+    "max_open_positions": 2,
+    "min_grade": "B",
+    "require_regime_up": true,
+    "max_extension_atr": 3.0,
+    "max_atr_pct": 4.5,
+    "max_correlation": 0.75,
+    "gap_stress_mult": 1.5,
+    "backtest_top": 150
+  }
+}

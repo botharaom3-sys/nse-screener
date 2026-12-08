@@ -1,0 +1,5 @@
+{
+  "api_key": "paste your API key here",
+  "api_secret": "paste your API secret here",
+  "redirect_uri": "https://127.0.0.1"
+}
