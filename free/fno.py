@@ -94,3 +94,43 @@ def tag(recs, fno, risk_cap, kind):
         else:
             r["fno_note"] = "In the F&O list, but its lot size is not known here. Check the contract in your broker."
     return recs
+
+
+def as_lot(recs, fno):
+    """F&O view: show every idea for ONE lot, whatever your capital. Quality rules were already applied by the scan; only the
+    capital and per-trade loss limits are ignored. Rewrites the money fields (and the money sentences in the research card) for one lot."""
+    syms = fno["symbols"]
+    for r in recs:
+        sym = str(r.get("symbol", "")).upper()
+        lot = syms.get(sym)
+        ref = r.get("entry_ref") or r.get("entry")
+        rps = r.get("risk_per_share")
+        old = r.get("shares") or 0
+        r["fno"], r["lot_size"], r["lot_view"], r["fno_lot_fits"] = True, lot, True, None
+        if not (lot and ref and rps):
+            r["shares"], r["cost"], r["max_loss"] = None, None, None          # never show a size that was computed for a different account
+            r["fno_note"] = "In the F&O list, but its lot size is not known here, so the quantity and money at risk are not shown. Check the contract in your broker."
+            if r.get("research"):
+                R = r["research"]
+                R["planned_loss"], R["stress_loss"], R["size_note"] = None, None, ""
+                R["checks"] = [c for c in R.get("checks", []) if c.get("id") not in ("gap_size", "liquidity")]
+            continue
+        r["shares"], r["cost"], r["max_loss"] = lot, round(lot * ref, 2), round(lot * rps, 2)
+        r["fno_lot_risk"] = r["max_loss"]
+        r["fno_note"] = ("Shown for ONE lot: %d shares, contract value about Rs %s. If stopped out, one lot loses about Rs %s. "
+                         "Your capital and per-trade loss limits are NOT applied in this F&O view. Margin, option premium and bid-ask spreads are not checked, "
+                         "so confirm them in your broker." % (lot, format(r["cost"], ",.0f"), format(r["max_loss"], ",.0f")))
+        R = r.get("research")
+        if R and old:
+            R["stress_loss"] = round(R.get("stress_loss", 0) * lot / old, 2)
+            R["planned_loss"], R["size_note"] = r["max_loss"], ""
+            for c in R.get("checks", []):
+                if c.get("id") == "gap_size":
+                    c["detail"] = "For one lot (%d shares) the planned loss is about Rs %s; in a bad 1-in-100 overnight gap it would be about Rs %s." % (
+                        lot, format(r["max_loss"], ",.0f"), format(R["stress_loss"], ",.0f"))
+                elif c.get("id") == "liquidity":
+                    m = re.search(r"Rs ([\d,]+)\)", c.get("detail", ""))
+                    if m:
+                        avg = float(m.group(1).replace(",", ""))
+                        c["detail"] = "One lot is %.3f%% of the stock's average daily traded value (Rs %s)." % (r["cost"] / avg * 100 if avg else 0, m.group(1))
+    return recs

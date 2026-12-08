@@ -5,6 +5,7 @@
 Each part is independent: if one fails, the previous result stays on the site and the page shows what went wrong.
 """
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -129,6 +130,29 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     return doc
 
 
+def fno_settings(settings):
+    """Same quality rules, but no capital limit: used only for the F&O view, where every idea is shown for one lot."""
+    s = copy.deepcopy(settings)
+    s["risk"].update(capital=1e7, max_loss_per_trade=50000.0, max_daily_loss=1e6, risk_pct=10.0, max_trades_per_day=50, max_position_pct=100.0)
+    s["filters"]["max_price"] = 1e6
+    s["swing"]["max_position_pct"] = 100.0
+    s["intraday"]["shortlist"] = min(s["intraday"]["shortlist"], 60)
+    return s
+
+
+def run_fno_part(part, settings, now, pause, fno, evidence):
+    """F&O stocks only, capital limits ignored, shown per lot. Never allowed to break the main scan."""
+    fs, syms = fno_settings(settings), sorted(fno["symbols"])
+    if part == "swing":
+        doc = build_swing(fs, now, pause, syms, evidence)
+    else:
+        doc = yahoo_intraday.run_intraday(fs, now, pause, log, syms)
+    if doc.get("status") == "ok":
+        fno_list.as_lot(doc.get("recs", []), fno)
+        doc["fno_view"] = True
+    return doc
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["swing", "intraday", "both", "backtest"], default="both")
@@ -195,6 +219,17 @@ def main(argv=None):
                     meta["intraday_checked_at"] = (now + IST).isoformat(timespec="minutes")
             errors.pop(part, None)
             log("%s: %s" % (part, doc.get("message", "done")))
+            if part in ("swing", "intraday") and not symbols:
+                try:                                          # the F&O view: separate result file, separate error
+                    fdoc = run_fno_part(part, settings, now, args.pause, fno, load_evidence(data_dir))
+                    if fdoc.get("status") == "ok":
+                        write_json(fdoc, os.path.join(data_dir, "fno_%s.json" % part))
+                        meta["fno_%s_ran_at" % part] = (now + IST).isoformat(timespec="minutes")
+                    errors.pop("fno_" + part, None)
+                    log("F&O %s: %s ideas" % (part, len(fdoc.get("recs", []))))
+                except Exception as e2:
+                    errors["fno_" + part] = "F&O %s view failed: %s" % (part, (str(e2) if isinstance(e2, sc.ScanError) else "%s: %s [at %s]" % (type(e2).__name__, e2, where(e2))))
+                    log(traceback.format_exc())
         except Exception as e:                               # keep the old result, tell the page, never crash the deploy
             text = str(e).replace("Run: python run.py check", "Yahoo may be down or blocking this server; the next scheduled run will try again.")
             errors[part] = "%s scan failed: %s" % (part, text if isinstance(e, sc.ScanError) else "%s: %s [at %s]" % (type(e).__name__, text, where(e)))

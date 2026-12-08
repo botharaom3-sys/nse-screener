@@ -34,7 +34,7 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false;
+let FNO_ONLY = false, FNO_I = null, FNO_S = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -69,7 +69,7 @@ function lastSession() {          // most recent completed daily candle date (we
   for (let i = 0; i < 10; i++) { const wd = d.getUTCDay(), s = d.toISOString().slice(0, 10); if (wd !== 0 && wd !== 6 && !hol.includes(s)) return s; d = new Date(d.getTime() - 86400000); }
   return null;
 }
-function freshIntraday() {
+function freshIntraday(INTRA = window.__INTRA) {
   if (!INTRA) return { cls: "old", text: "No intraday result yet" };
   const ms = marketState(), age = ageMin(INTRA.data_as_of), n = nowIst();
   if (INTRA.data_as_of && INTRA.data_as_of.slice(0, 10) !== n.date) return { cls: "old", text: "OLD: from " + INTRA.data_as_of.replace("T", " ") + " IST. Not valid today." };
@@ -77,7 +77,7 @@ function freshIntraday() {
   if (age != null && age <= 60) return { cls: "delay", text: "DELAYED free data: to " + INTRA.data_as_of.slice(11) + " IST (" + Math.round(age) + " min old). Check your broker's live price." };
   return { cls: "stale", text: "STALE: last updated " + INTRA.data_as_of.slice(11) + " IST (" + Math.round(age || 0) + " min ago)" };
 }
-function freshSwing() {
+function freshSwing(SWING = window.__SWING) {
   if (!SWING) return { cls: "old", text: "No swing result yet" };
   const exp = lastSession();
   if (exp && SWING.signal_date < exp) return { cls: "stale", text: "STALE: built on the close of " + SWING.signal_date + "; latest session is " + exp };
@@ -95,6 +95,7 @@ const SCOLS = [["symbol", "Stock"], ["name", "Company"], ["direction", "Directio
 
 function gradePill(g) { return h("span", { class: "pill grade-" + (g || "C"), title: "Risk grade from the research checks. A = strongest, B = acceptable." }, g || "-"); }
 function fnoPill(r) { return r.fno ? h("span", { class: "pill", title: r.fno_note || "In the NSE F&O list", style: "margin-top:3px" }, "F&O" + (r.lot_size ? " · lot " + r.lot_size : "")) : null; }
+function qtyTxt(r) { return r.lot_view ? (r.shares ? "1 lot = " + r.shares + " · " + rs(r.max_loss) : "lot size unknown") : r.shares + " · " + rs(r.max_loss); }
 function dirPill(d) { return h("span", { class: "pill " + (d === "BUY" ? "buy" : "sell") }, d); }
 function scoreBar(v) { return h("div", { title: "Rank score 0-100. Not a probability of success." }, h("b", { class: "mono" }, Math.round(v)), h("div", { class: "bar" }, h("i", { style: "width:" + Math.max(2, Math.min(100, v)) + "%" }))); }
 function tvLink(sym) { return h("a", { href: "https://in.tradingview.com/chart/?symbol=NSE%3A" + encodeURIComponent(sym), target: "_blank", rel: "noopener" }, "Chart ↗"); }
@@ -106,8 +107,8 @@ function table(recs, kind) {
   for (const r of recs) {
     const open = { v: false }; let det = null;
     const tr = h("tr", { class: "click", onclick: () => { open.v = !open.v; if (open.v) { det = detail(r, kind, head.length); tr.after(det); } else if (det) det.remove(); } });
-    const cells = kind === "i" ? [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)), dirPill(r.direction), fmt(r.entry), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.rr1, 1) + " / 1:" + fmt(r.rr2, 1), r.shares + " · " + rs(r.max_loss), scoreBar(r.score), r.strategy, h("span", { class: "note" }, r.reasons[0]), tvLink(r.symbol)]
-      : [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)), dirPill(r.direction), gradePill(r.research && r.research.grade), fmt(r.current_price), fmt(r.entry_low) + " – " + fmt(r.entry_high), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.reward_risk, 1), r.shares + " · " + rs(r.max_loss), scoreBar(r.score), h("span", { class: "note" }, r.holding), h("div", {}, r.strategy, h("div", { class: "note" }, "weekly " + r.weekly)), tvLink(r.symbol)];
+    const cells = kind === "i" ? [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)), dirPill(r.direction), fmt(r.entry), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.rr1, 1) + " / 1:" + fmt(r.rr2, 1), qtyTxt(r), scoreBar(r.score), r.strategy, h("span", { class: "note" }, r.reasons[0]), tvLink(r.symbol)]
+      : [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)), dirPill(r.direction), gradePill(r.research && r.research.grade), fmt(r.current_price), fmt(r.entry_low) + " – " + fmt(r.entry_high), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.reward_risk, 1), qtyTxt(r), scoreBar(r.score), h("span", { class: "note" }, r.holding), h("div", {}, r.strategy, h("div", { class: "note" }, "weekly " + r.weekly)), tvLink(r.symbol)];
     cells.forEach((c, i) => tr.append(h("td", { "data-l": head[i] }, c)));
     rows.push(tr);
   }
@@ -119,7 +120,7 @@ function detail(r, kind, span) {
     parts.push(h("b", {}, "Why it qualified"), h("ul", {}, r.reasons.map((x) => h("li", {}, x))));
     parts.push(h("b", {}, "Rank score parts"), h("ul", {}, Object.entries(r.score_parts).map(([k, v]) => h("li", {}, k + ": " + fmt(v, 1) + " / " + r.score_max[k]))));
     parts.push(h("div", { class: "row" }, Object.entries(r.checks).map(([k, v]) => h("span", { class: "pill" }, (v ? "✓ " : "✗ ") + k))));
-    parts.push(h("div", { class: "note", style: "margin-top:8px" }, "Plan: book half at Target 1 and move the stop to entry; exit the rest at Target 2 or by " + r.flat_by + ". Intraday trades must be closed the same day. Signal candle closed " + String(r.signal_time).slice(11, 16) + " IST. Buy " + r.shares + " shares (" + rs(r.cost) + ")."));
+    parts.push(h("div", { class: "note", style: "margin-top:8px" }, "Plan: book half at Target 1 and move the stop to entry; exit the rest at Target 2 or by " + r.flat_by + ". Intraday trades must be closed the same day. Signal candle closed " + String(r.signal_time).slice(11, 16) + " IST. " + (r.lot_view ? (r.shares ? "One F&O lot is " + r.shares + " shares (contract value " + rs(r.cost) + ")." : "Lot size unknown.") : "Buy " + r.shares + " shares (" + rs(r.cost) + ").")));
   } else {
     return h("tr", { class: "detail" }, h("td", { colspan: span }, researchCard(r)));
   }
@@ -138,7 +139,7 @@ function researchCard(r) {
     h("div", { style: "margin-top:8px" }, h("b", {}, "Risk checks")),
     h("table", { class: "chk" }, h("tbody", {}, R.checks.map((c) => h("tr", {}, h("td", { class: icon[c.status][1] }, icon[c.status][0]), h("td", {}, h("b", {}, c.name)), h("td", { class: "note" }, c.detail))))),
     h("div", { style: "margin-top:8px" }, h("b", {}, "Money at risk")),
-    h("ul", {}, h("li", {}, "Planned loss if stopped out: " + rs(R.planned_loss) + " (" + r.shares + " shares, stop " + fmt(r.stop) + ")."), h("li", {}, "Loss on a bad gap through the stop (1-in-100 night): about " + rs(R.stress_loss) + "."),
+    h("ul", {}, R.planned_loss == null ? h("li", {}, "Money at risk is not shown because the lot size is unknown.") : h("li", {}, "Planned loss if stopped out: " + rs(R.planned_loss) + " (" + r.shares + " shares" + (r.lot_view ? " = 1 lot" : "") + ", stop " + fmt(r.stop) + ")."), R.stress_loss == null ? null : h("li", {}, "Loss on a bad gap through the stop (1-in-100 night): about " + rs(R.stress_loss) + "."),
       R.size_note ? h("li", { class: "wn" }, R.size_note) : null),
     h("div", {}, h("b", {}, "Back-test of this setup (" + r.strategy + ")")),
     ev ? h("ul", {}, h("li", {}, ev.n + " past trades, " + ev.win_pct + "% won, average " + fmt(ev.exp_R, 2) + " R per trade; matched random trades averaged " + fmt(ev.control_exp_R, 2) + " R."), h("li", {}, "Verdict: " + ev.verdict + ". Past results are not a forecast.")) : h("div", { class: "note" }, "No back-test yet (it runs every Sunday morning IST). Treat the setup as unproven."),
@@ -177,7 +178,8 @@ function idxCard(name, d) {
 
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
-  const ms = marketState(), fi = freshIntraday(), fs = freshSwing();
+  window.__INTRA = INTRA; window.__SWING = SWING;
+  const ms = marketState(), fi = freshIntraday(INTRA), fs = freshSwing(SWING);
   const flt = (a) => (FNO_ONLY ? a.filter((r) => r.fno) : a);
   const ir = flt((INTRA && INTRA.recs) || []), allSw = flt((SWING && SWING.recs) || []);
   const sr = allSw.filter((r) => r.horizon !== "positional"), pr = allSw.filter((r) => r.horizon === "positional" && !r.watchlist), wr = allSw.filter((r) => r.horizon === "positional" && r.watchlist);
@@ -206,12 +208,21 @@ function render() {
     h("div", { class: "note", style: "margin:6px 0" }, "Recommended only when this setup's own back-test has PASSED and Nifty is in a clear up-trend. Exit: close below the 50-day average, the stop, or 60 trading days."), null));
   if (wr.length) app.append(sec("Positional WATCHLIST (back-test not passed: paper trade only)", fs, wr, SCOLS, "positional_watchlist.csv", table(wr, "s"),
     h("div", { class: "banner warn" }, "These stocks meet every positional rule, but the positional setup has not passed its back-test yet, so they are NOT recommendations."), null));
+  const fi_ = FNO_I && FNO_I.recs ? FNO_I.recs : [], fs_ = FNO_S && FNO_S.recs ? FNO_S.recs : [];
+  const fsw = fs_.filter((r) => r.horizon !== "positional"), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.horizon === "positional" && r.watchlist);
+  app.append(h("div", { class: "banner info", style: "margin-top:18px" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
+  app.append(sec("F&O intraday opportunities", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
+    FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
+  app.append(sec("F&O swing opportunities (long-only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "No F&O swing result yet" }, fsw, SCOLS, "fno_swing.csv", table(fsw, "s"),
+    FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
+  if (fpo.length) app.append(sec("F&O positional opportunities", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
+  if (fwl.length) app.append(sec("F&O positional WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
   app.append(backtestSection());
   app.append(h("p", { class: "note", style: "margin-top:24px" }, "Click a row for its research card: risk checks, money at risk, back-test, what to verify and when NOT to buy. Paper trading and the Upstox-powered intraday charts live in the full app; this free edition only publishes the lists."));
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json")]); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json")]); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>
