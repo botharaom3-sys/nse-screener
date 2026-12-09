@@ -161,6 +161,19 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function moversSection() {
+  const mv = (INTRA && INTRA.movers) || [];
+  const sec_ = h("section", { class: "card" });
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Movers radar: stocks in play (information only, NOT recommendations)")));
+  sec_.append(h("div", { class: "banner info" }, "Stocks up or down 3% or more on unusually high volume. Big moves like these are usually driven by news or results that this screener cannot see. By the time a stock is up 8% or more, chasing it has poor reward for the risk, so the screener will not recommend it. The useful ones are the EARLY ones, and the column on the right says why each was or was not recommended."));
+  if (!mv.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No stock is moving 3% or more on unusual volume in the last scan, or the scan has not run yet today.")); return sec_; }
+  const stCls = (x) => (x.indexOf("EARLY") === 0 ? "green" : x.indexOf("STRETCHED") === 0 ? "red" : "");
+  const rows = mv.map((m) => h("tr", {}, h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, m.symbol), h("div", { class: "co" }, m.name)), h("td", { "data-l": "Move today" }, h("span", { class: m.change_pct > 0 ? "green" : "red" }, (m.change_pct > 0 ? "+" : "") + fmt(m.change_pct, 1) + "%")),
+    h("td", { "data-l": "Price" }, fmt(m.last)), h("td", { "data-l": "Volume vs normal" }, m.rvol == null ? "-" : fmt(m.rvol, 1) + "x"), h("td", { "data-l": "Traded" }, "₹" + fmt(m.value_cr, 1) + " cr"),
+    h("td", { "data-l": "Stage" }, h("span", { class: stCls(m.stage) }, m.stage)), h("td", { "data-l": "Why recommended or not" }, m.status)));
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Stock", "Move today", "Price", "Volume vs normal", "Traded", "Stage", "Why recommended or not"].map((x) => h("th", {}, x)))), h("tbody", {}, rows))));
+  return sec_;
+}
 function journalSection() {
   const sec_ = h("section", { class: "card" });
   sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Forward test: automatic paper-trading journal"), h("a", { class: "btn", href: "data/journal.csv", download: "journal.csv" }, "Download all (CSV)")));
@@ -208,7 +221,7 @@ function render() {
   const ms = marketState(), fi = freshIntraday(INTRA), fs = freshSwing(SWING);
   const flt = (a) => bestFirst(FNO_ONLY ? a.filter((r) => r.fno) : a);
   const ir = flt((INTRA && INTRA.recs) || []), allSw = flt((SWING && SWING.recs) || []);
-  const sr = allSw.filter((r) => r.horizon !== "positional"), pr = allSw.filter((r) => r.horizon === "positional" && !r.watchlist), wr = allSw.filter((r) => r.horizon === "positional" && r.watchlist);
+  const sr = allSw.filter((r) => r.horizon !== "positional" && !r.watchlist), pr = allSw.filter((r) => r.horizon === "positional" && !r.watchlist), wr = allSw.filter((r) => r.watchlist);
   const gh = location.hostname.endsWith(".github.io") ? `https://github.com/${location.hostname.split(".")[0]}/${location.pathname.split("/")[1] || ""}/actions/workflows/screener.yml` : null;
   app.append(h("div", { class: "row spread", style: "margin-top:8px" }, h("h1", {}, "NSE Screener ", h("span", { class: "pill" }, "free edition")),
     h("div", { class: "row" }, h("span", { class: "pill" }, "Market " + ms.text), h("button", { class: "btn", style: FNO_ONLY ? "border-color:var(--green)" : "", title: "Show only stocks that have futures and options", onclick: () => { FNO_ONLY = !FNO_ONLY; render(); } }, FNO_ONLY ? "✓ F&O stocks only" : "F&O stocks only"), h("button", { class: "btn", onclick: load }, "↻ Reload"), gh && h("a", { class: "btn", href: gh, target: "_blank", rel: "noopener" }, "Run a fresh scan now ↗"))));
@@ -228,21 +241,22 @@ function render() {
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
   app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
+  app.append(moversSection());
   app.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
     SWING ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + SWING.regime + " — " + SWING.regime_note) : null, skipped(SWING && SWING.skipped)));
   app.append(sec("Positional opportunities (long-only, hold weeks to months)", fs, pr, SCOLS, "positional.csv", table(pr, "s"),
     h("div", { class: "note", style: "margin:6px 0" }, "Recommended only when this setup's own back-test has PASSED and Nifty is in a clear up-trend. Exit: close below the 50-day average, the stop, or 60 trading days."), null));
-  if (wr.length) app.append(sec("Positional WATCHLIST (back-test not passed: paper trade only)", fs, wr, SCOLS, "positional_watchlist.csv", table(wr, "s"),
+  if (wr.length) app.append(sec("WATCHLIST: swing and positional ideas whose back-test has not passed (paper trade only)", fs, wr, SCOLS, "watchlist.csv", table(wr, "s"),
     h("div", { class: "banner warn" }, "These stocks meet every positional rule, but the positional setup has not passed its back-test yet, so they are NOT recommendations."), null));
   const fi_ = bestFirst(FNO_I && FNO_I.recs ? FNO_I.recs : []), fs_ = bestFirst(FNO_S && FNO_S.recs ? FNO_S.recs : []);
-  const fsw = fs_.filter((r) => r.horizon !== "positional"), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.horizon === "positional" && r.watchlist);
+  const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
   app.append(h("div", { class: "banner info", style: "margin-top:18px" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
   app.append(sec("F&O intraday opportunities", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
   app.append(sec("F&O swing opportunities (long-only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "No F&O swing result yet" }, fsw, SCOLS, "fno_swing.csv", table(fsw, "s"),
     FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
   if (fpo.length) app.append(sec("F&O positional opportunities", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
-  if (fwl.length) app.append(sec("F&O positional WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
+  if (fwl.length) app.append(sec("F&O WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
   app.append(journalSection());
   app.append(backtestSection());
   app.append(h("p", { class: "note", style: "margin-top:24px" }, "Click a row for its research card: risk checks, money at risk, back-test, what to verify and when NOT to buy. Paper trading and the Upstox-powered intraday charts live in the full app; this free edition only publishes the lists."));

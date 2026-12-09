@@ -95,7 +95,7 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
     cutoff = t.replace(second=0, microsecond=0, tzinfo=None)
     cutoff -= datetime.timedelta(minutes=cutoff.minute % ip.BAR_MIN)
     counts = dict(counts0, shortlisted=len(short), fetched=0, failed=0, stale=0, evaluated=0, signals=0)
-    signals, skipped, stage1, newest = [], [], {}, None
+    signals, skipped, stage1, newest, reviewed = [], [], {}, None, {}
     for n, sym in enumerate(short):
         try:
             series = load(sym)
@@ -121,10 +121,13 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
         ctx = {"day_change_pct": ((q["last"] / q["prev_close"] - 1) * 100) if q and q.get("prev_close") else None, "nifty_change_pct": nifty_chg}
         ind = ip.prepare(bars, cfg)
         sig, why = ip.evaluate(bars, ind, len(bars) - 1, cfg, ctx)
+        if not sig:
+            reviewed[sym] = why
         if sig and settings["intraday"]["market_alignment"]:
             nd = (idx.get("NIFTY 50") or {}).get("direction")
             if nd and ((sig["direction"] == "BUY" and nd == "BEARISH") or (sig["direction"] == "SELL" and nd == "BULLISH")):
                 skipped.append({"symbol": sym, "reason": "%s idea goes against the Nifty trend (Nifty is %s)" % (sig["direction"], nd)})
+                reviewed[sym] = "%s idea goes against the Nifty trend (Nifty is %s)" % (sig["direction"], nd)
                 sig = None
             elif nd:
                 sig["checks"]["With the Nifty trend"] = True
@@ -178,5 +181,5 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
     for n, r in enumerate(kept, 1):
         r["n"] = n
     counts.update(recommended=len(kept), skipped=len(skipped))
-    return dict(base, status="ok", recs=kept, skipped=skipped[:60], indices=idx, breadth=br, counts=counts, data_as_of=newest.isoformat(timespec="minutes") if newest else None,
+    return dict(base, status="ok", recs=kept, skipped=skipped[:60], indices=idx, breadth=br, counts=counts, reviewed=dict(list(reviewed.items())[:200]), data_as_of=newest.isoformat(timespec="minutes") if newest else None,
                 message="%d ideas from %d shortlisted stocks." % (len(kept), len(short)))

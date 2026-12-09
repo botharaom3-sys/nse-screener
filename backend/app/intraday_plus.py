@@ -25,7 +25,7 @@ STRATEGY_NAMES = {"ORB": "Opening Range Breakout", "VWAP": "VWAP Break", "EMAX":
 DEFAULT_CFG = {
     "or_minutes": 15, "atr_mult": 1.5, "t1_r": 1.5, "t2_r": 2.5, "min_rr": 1.5,
     "min_confirmations": 5, "min_rel_volume": 1.2, "min_room_r": 1.0, "max_signal_age_bars": 3,
-    "max_stop_pct": 3.0, "allow_short": True, "rsi_len": 14, "st_len": 10, "st_mult": 3.0,
+    "max_stop_pct": 3.0, "allow_short": True, "max_day_move_pct": 6.0, "max_vwap_ext_pct": 3.5, "rsi_len": 14, "st_len": 10, "st_mult": 3.0,
     "no_entries_after": "15:00", "flat_by": "15:10",
 }
 
@@ -245,6 +245,13 @@ def evaluate(bars: List[Dict], ind: Dict, k: int, cfg: Dict, ctx: Optional[Dict]
         return None, "short signals are switched off"
     trigs = trig[d]
     close = c[k]
+    # chase protection: a stock that has already run far today is a late entry whatever the 5-minute indicators say
+    dm, cap = ctx.get("day_change_pct"), cfg.get("max_day_move_pct")
+    if cap and dm is not None and dm * d > cap:
+        return None, "already %+.1f%% on the day, past your %.1f%% chase limit: a late entry with poor reward for the risk" % (dm, cap)
+    vw, capv = ind["vwap"][k], cfg.get("max_vwap_ext_pct")
+    if capv and vw and (close - vw) / vw * 100.0 * d > capv:
+        return None, "price is %.1f%% away from VWAP, past your %.1f%% limit: stretched" % ((close - vw) / vw * 100.0 * d, capv)
 
     # confirmation checks
     rel = rel_volume(ind, k)

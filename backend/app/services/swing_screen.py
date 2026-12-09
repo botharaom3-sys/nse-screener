@@ -155,15 +155,12 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
                 why = [c["name"] + ": " + c["detail"] for c in rs_["checks"] if c["status"] == "fail"] or [rs_["summary"]]
                 skipped.append({"symbol": s, "setup": name, "reason": "grade %s, below your minimum %s. %s" % (rs_["grade"], sw_min_grade, why[0])})
                 continue
-            if settings["swing"]["only_passed"] and (p.get("evidence") or {}).get("verdict") != "PASSED":
-                skipped.append({"symbol": s, "setup": name, "reason": "its back-test has not PASSED (only_passed is on)"})
-                continue
+            verdict = (p.get("evidence") or {}).get("verdict")
             if name == "POSITIONAL":
-                verdict = (p.get("evidence") or {}).get("verdict")
                 p["horizon"] = "positional"
-                if verdict != "PASSED":
-                    p["watchlist"] = True
-                    p["watchlist_reason"] = "Back-test of this positional setup is '%s' (not PASSED), so this is a WATCHLIST idea for paper trading only, not a recommendation." % (verdict or "not run yet")
+            if verdict != "PASSED" and (name == "POSITIONAL" or settings["swing"]["only_passed"]):
+                p["watchlist"] = True
+                p["watchlist_reason"] = "The back-test of this setup (%s) is '%s', not PASSED, so this is a WATCHLIST idea for paper trading only, not a recommendation." % (name, verdict or "not run yet")
             picks.append(p)
     picks.sort(key=lambda p: (swing_research.GRADE_ORDER[p["research"]["grade"]], -p["score"], p["symbol"]))
     # diversification: two ideas that move together are one bet, so keep only the better one
@@ -203,7 +200,7 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
     return {"kind": "swing", "status": "ok", "today_verdict": today, "signal_date": newest.isoformat(), "data_as_of": newest.isoformat(), "computed_at": (now_utc + IST).isoformat(timespec="seconds"),
             "regime": regime, "regime_note": note, "recs": picks, "skipped": skipped[:60], "stale": stale,
             "stale_note": ("The newest daily candle is %s but the latest completed session is %s. Run again; these ideas may be out of date." % (newest, expected)) if stale else "",
-            "counts": dict(info, picks=len([p for p in picks if not p.get("watchlist")]), watchlist=len([p for p in picks if p.get("watchlist")]), skipped=len(skipped)), "message": "%d swing ideas (+%d positional watchlist) for the close of %s." % (len([p for p in picks if not p.get("watchlist")]), len([p for p in picks if p.get("watchlist")]), newest)}
+            "counts": dict(info, picks=len([p for p in picks if not p.get("watchlist")]), watchlist=len([p for p in picks if p.get("watchlist")]), skipped=len(skipped)), "message": "%d swing ideas (+%d on the watchlist) for the close of %s." % (len([p for p in picks if not p.get("watchlist")]), len([p for p in picks if p.get("watchlist")]), newest)}
 
 
 def swing_evidence() -> Dict:

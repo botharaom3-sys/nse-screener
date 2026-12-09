@@ -56,7 +56,7 @@ def _round(x, n=2):
 
 # ------------------------------------------------------------------ adding ideas
 def _swing_trade(r, fno_only, now_iso):
-    grp = "positional_watch" if r.get("watchlist") else ("positional" if r.get("setup") == "POSITIONAL" else "swing")
+    grp = ("positional_watch" if r.get("setup") == "POSITIONAL" else "swing_watch") if r.get("watchlist") else ("positional" if r.get("setup") == "POSITIONAL" else "swing")
     return {
         "id": "S|%s|%s|%s" % (r["symbol"], r["setup"], r["signal_date"]), "kind": "swing", "group": grp, "fno": bool(r.get("fno")), "fno_only": fno_only,
         "symbol": r["symbol"], "name": r.get("name", ""), "setup": r["setup"], "direction": "BUY", "signal_date": r["signal_date"], "logged_at": now_iso,
@@ -237,6 +237,7 @@ GROUPS = [("intraday", "Intraday", lambda r: r["group"] == "intraday" and not r.
           ("swing", "Swing", lambda r: r["group"] == "swing" and not r.get("fno_only")),
           ("positional", "Positional (recommended)", lambda r: r["group"] == "positional" and not r.get("fno_only")),
           ("positional_watch", "Positional watchlist", lambda r: r["group"] == "positional_watch" and not r.get("fno_only")),
+          ("swing_watch", "Swing watchlist (unproven setups)", lambda r: r["group"] == "swing_watch" and not r.get("fno_only")),
           ("best", "★ Best picks only", lambda r: bool(r.get("best_rank")) and not r.get("fno_only")),
           ("fno", "F&O-only ideas (gross R, costs not modelled)", lambda r: bool(r.get("fno_only")))]
 

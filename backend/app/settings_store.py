@@ -15,6 +15,7 @@ SCHEMA = {
         "or_minutes": (int, 5, 120), "atr_mult": (float, 0.5, 5), "t1_r": (float, 0.5, 10), "t2_r": (float, 1, 20),
         "min_confirmations": (int, 3, 6), "min_rel_volume": (float, 0.5, 10), "min_room_r": (float, 0, 10),
         "max_signal_age_bars": (int, 1, 12), "max_stop_pct": (float, 0.2, 10), "allow_short": (bool, None, None),
+        "max_day_move_pct": (float, 1, 25), "max_vwap_ext_pct": (float, 0.5, 20),
         "shortlist": (int, 20, 400), "refresh_minutes": (int, 5, 60), "no_entries_after": (str, None, None), "flat_by": (str, None, None), "market_alignment": (bool, None, None),
     },
     "swing": {
@@ -35,7 +36,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
              "max_recommendations": 10, "max_position_pct": 100.0, "max_trades_per_day": 2, "slippage_pct": 0.03},
     "filters": {"min_price": 20.0, "max_price": 3000.0, "min_value": 2500000.0},
     "intraday": {"or_minutes": 15, "atr_mult": 1.5, "t1_r": 1.5, "t2_r": 2.5, "min_confirmations": 5, "min_rel_volume": 1.2,
-                 "min_room_r": 1.0, "max_signal_age_bars": 3, "max_stop_pct": 3.0, "allow_short": True, "shortlist": 100,
+                 "min_room_r": 1.0, "max_signal_age_bars": 3, "max_stop_pct": 3.0, "allow_short": True, "max_day_move_pct": 6.0, "max_vwap_ext_pct": 3.5, "shortlist": 100,
                  "refresh_minutes": 15, "no_entries_after": "15:00", "flat_by": "15:10", "market_alignment": True},
     "swing": {"rs_min": 70.0, "regime_filter": True, "only_passed": False, "min_traded_value": 20000000.0, "max_open_positions": 3,
               "max_position_pct": 40.0, "cost_roundtrip_pct": 0.25, "slippage_pct_per_side": 0.10, "max_charge_share": 0.30,
