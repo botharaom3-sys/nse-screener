@@ -103,14 +103,15 @@ function scoreBar(v) { return h("div", { title: "Rank score 0-100. Not a probabi
 function tvLink(sym) { return h("a", { href: "https://in.tradingview.com/chart/?symbol=NSE%3A" + encodeURIComponent(sym), target: "_blank", rel: "noopener" }, "Chart ↗"); }
 
 function table(recs, kind) {
-  const head = kind === "i" ? ["#", "Stock", "Dir", "Entry", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Strategy", "Why", ""]
-    : ["#", "Stock", "Dir", "Grade", "Last close", "Entry range", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Hold", "Strategy", ""];
-  const rows = [];
+  const head = kind === "i" ? ["Rank", "Stock", "Dir", "Entry", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Strategy", "Why", ""]
+    : ["Rank", "Stock", "Dir", "Grade", "Last close", "Entry range", "Stop-loss", "Target 1", "Target 2", "R:R", "Qty · risk", "Rank score", "Hold", "Strategy", ""];
+  const rows = []; let pos = 0;
   for (const r of recs) {
+    pos += 1;                                                          // rank = place in the best-first list (swing and F&O ideas carry no number of their own)
     const open = { v: false }; let det = null;
     const tr = h("tr", { class: "click", onclick: () => { open.v = !open.v; if (open.v) { det = detail(r, kind, head.length); tr.after(det); } else if (det) det.remove(); } });
-    const cells = kind === "i" ? [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), bestPill(r), fnoPill(r)), dirPill(r.direction), fmt(r.entry), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.rr1, 1) + " / 1:" + fmt(r.rr2, 1), qtyTxt(r), scoreBar(r.score), r.strategy, h("span", { class: "note" }, r.reasons[0]), tvLink(r.symbol)]
-      : [r.n, h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), bestPill(r), fnoPill(r)), dirPill(r.direction), gradePill(r.research && r.research.grade), fmt(r.current_price), fmt(r.entry_low) + " – " + fmt(r.entry_high), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.reward_risk, 1), qtyTxt(r), scoreBar(r.score), h("span", { class: "note" }, r.holding), h("div", {}, r.strategy, h("div", { class: "note" }, "weekly " + r.weekly)), tvLink(r.symbol)];
+    const cells = kind === "i" ? [h("b", { style: "font-size:16px" }, "#" + pos), h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), bestPill(r), fnoPill(r)), dirPill(r.direction), fmt(r.entry), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.rr1, 1) + " / 1:" + fmt(r.rr2, 1), qtyTxt(r), scoreBar(r.score), r.strategy, h("span", { class: "note" }, r.reasons[0]), tvLink(r.symbol)]
+      : [h("b", { style: "font-size:16px" }, "#" + pos), h("div", {}, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), bestPill(r), fnoPill(r)), dirPill(r.direction), gradePill(r.research && r.research.grade), fmt(r.current_price), fmt(r.entry_low) + " – " + fmt(r.entry_high), h("span", { class: "red" }, fmt(r.stop)), h("span", { class: "green" }, fmt(r.target1)), h("span", { class: "green" }, fmt(r.target2)), "1:" + fmt(r.reward_risk, 1), qtyTxt(r), scoreBar(r.score), h("span", { class: "note" }, r.holding), h("div", {}, r.strategy, h("div", { class: "note" }, "weekly " + r.weekly)), tvLink(r.symbol)];
     cells.forEach((c, i) => tr.append(h("td", { "data-l": head[i] }, c)));
     rows.push(tr);
   }
