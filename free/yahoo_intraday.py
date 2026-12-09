@@ -233,7 +233,7 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
         except Exception as e:
             log("movers radar failed: %s" % e)
         try:                                                 # stocks up/down 10-20%: tradability verdicts and mechanical plans (free/runners.py)
-            doc["runners"] = runners_mod.build_runners(quotes, rvol, names, settings, now_utc, load, ip.bars_from_series, log)
+            doc["runners"] = runners_mod.build_runners(quotes, rvol, names, settings, now_utc, load, ip.bars_from_series, log, lambda: time.sleep(0.3))
             log("Runners: %d stocks at 10-20%%, %d with a plan" % (doc["runners"]["found"], doc["runners"]["plans"]))
         except Exception as e:
             log("runners failed: %s" % e)

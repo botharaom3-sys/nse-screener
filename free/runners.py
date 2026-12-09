@@ -90,7 +90,14 @@ def analyse(sym: str, bars: List[Dict], prev_close: float, rvol: Optional[float]
     since_high = len(bars) - 1 - i_hi
     dd_low = min(b["l"] for b in bars[i_hi:])
     drawdown = ((hi - dd_low) / day_gain) if (up and day_gain > 0) else 0.0         # deepest give-back since the high, even if it has bounced since
-    row = {"symbol": sym, "last": round(last, 2), "prev_close": round(prev_close, 2), "change_pct": round(chg, 2), "gap_pct": round(gap, 2),
+    cum_pv = cum_v = 0.0
+    chart_c, chart_v = [], []
+    for b in bars:                                                     # running VWAP for the mini chart
+        cum_pv += (b["h"] + b["l"] + b["c"]) / 3 * b["v"]
+        cum_v += b["v"]
+        chart_c.append(round(b["c"], 2))
+        chart_v.append(round(cum_pv / cum_v, 2) if cum_v else round(b["c"], 2))
+    row = {"chart": {"c": chart_c, "vwap": chart_v, "t0": bars[0]["start"].strftime("%H:%M")}, "symbol": sym, "last": round(last, 2), "prev_close": round(prev_close, 2), "change_pct": round(chg, 2), "gap_pct": round(gap, 2),
            "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2), "vwap": round(vwap, 2), "from_high_pct": round(from_high, 1),
            "gave_back_pct": round(max(gave_back, drawdown) * 100, 0), "rvol": None if rvol is None else round(rvol, 1), "value_cr": round(value_cr, 1),
            "typical_value_cr": hist_turnover_cr, "direction": "UP" if up else "DOWN", "bars": len(bars), "since_high_bars": since_high,
@@ -168,11 +175,102 @@ def analyse(sym: str, bars: List[Dict], prev_close: float, rvol: Optional[float]
     return row
 
 
+POS_WORDS = ("order", "contract", "wins", "bags", "secures", "profit", "revenue", "results", "acquir", "approval", "partnership", "launch", "upgrade", "record", "deal", "expansion")
+NEG_WORDS = ("probe", "fraud", "default", "sebi", "penalty", "resign", "raid", "downgrade", "loss", "insolven", "ed ", "pledge", "block deal sell", "delist", "falls", "plunge")
+
+
+def short_name(name: str, sym: str) -> str:
+    n = (name or sym)
+    for suf in (" Limited", " Ltd.", " Ltd", " LIMITED", " LTD"):
+        n = n.replace(suf, "")
+    return n.strip() or sym
+
+
+def fetch_news(sym: str, name: str, fetch: Callable[[str], str] = None, max_items: int = 3) -> Optional[List[Dict]]:
+    """Latest headlines (last 2 days) from Google News for the company. Returns [] when there are none, None when the check itself failed.
+    Headlines are shown as links; the screener does not judge whether they are true."""
+    import urllib.parse
+    import urllib.request
+    import xml.etree.ElementTree as ET
+    q = '"%s" (share OR stock OR NSE) when:2d' % short_name(name, sym)
+    url = "https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en" % urllib.parse.quote(q)
+    try:
+        text = fetch(url) if fetch else urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12).read().decode("utf-8", "replace")
+        root = ET.fromstring(text)
+    except Exception:
+        return None
+    out = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        if not title:
+            continue
+        src = (it.findtext("source") or "").strip()
+        out.append({"title": title[:160], "source": src, "date": (it.findtext("pubDate") or "")[:22], "link": it.findtext("link") or ""})
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def catalyst_score(news: Optional[List[Dict]]) -> (float, str):
+    if news is None:
+        return 3.0, "News check unavailable this scan: open the News link yourself."
+    if not news:
+        return 2.0, "No headline in the last 2 days: the move has no visible reason. Highest risk of a fade."
+    text = " ".join(n["title"].lower() for n in news)
+    neg = [w for w in NEG_WORDS if w in text]
+    pos = [w for w in POS_WORDS if w in text]
+    if neg:
+        return 2.0, "Headlines contain warning words (%s). Read them before anything else." % ", ".join(neg[:3])
+    if pos:
+        return 7.0 if len(news) >= 2 else 6.0, "Headlines found with business-news words (%s). Confirm the filing on NSE." % ", ".join(pos[:3])
+    return 5.0, "Headlines found but no clear business trigger in the titles."
+
+
+WEIGHTS = (("tradability", 0.25), ("entry", 0.25), ("catalyst", 0.20), ("volume", 0.10), ("quality", 0.10), ("fit", 0.10))
+LABEL = {"tradability": "Tradability", "entry": "Entry risk", "catalyst": "Catalyst", "volume": "Volume", "quality": "Move quality", "fit": "Fit for your account"}
+HARD_STOP = ("LOCKED", "ILLIQUID", "BROKEN", "FALLING")
+
+
+def score_row(r: Dict, news: Optional[List[Dict]], risk: Dict) -> Dict:
+    """0-10 scores on six parts, weighted. Hard-stop verdicts (locked, illiquid, broken, falling) are capped at 3 so they can never outrank a tradable stock."""
+    v, val, rv = r["verdict"], r["value_cr"], r.get("rvol")
+    trad = 0 if v == "LOCKED" else 10 if val >= 100 else 9 if val >= 50 else 8 if val >= 20 else 7 if val >= 10 else 5 if val >= 5 else 1
+    entry = {"PLAN": 9, "WATCH": 6, "EXTENDED": 4, "WIDE STOP": 3, "TOO BIG": 2, "BROKEN": 1}.get(v, 0)
+    if v == "PLAN" and r["plan"]["stop_pct"] > 4:
+        entry -= 1
+    if v == "PLAN" and r["plan"]["room_to_high_r"] < 0.5:
+        entry -= 1
+    cat, cat_note = catalyst_score(news)
+    vol = 4 if rv is None else 10 if rv >= 10 else 9 if rv >= 5 else 8 if rv >= 3 else 6 if rv >= 2 else 4 if rv >= 1.5 else 2
+    hi, lo, last = r["high"], r["low"], r["last"]
+    pos = (last - lo) / (hi - lo) if hi > lo else 1.0
+    typ = r.get("typical_value_cr")
+    qual = 8 if 0.5 <= pos <= 0.92 else 5 if pos > 0.92 else 3
+    if typ and r["value_cr"] >= 3 * typ:
+        qual = min(10, qual + 1)
+    if r["gap_pct"] > 0.7 * r["change_pct"]:
+        qual -= 1                                                       # most of the move happened at the open: nothing to buy into
+    p = r.get("plan")
+    if p and p.get("qty"):
+        fit = 9 if p["qty"] >= 10 else 7 if p["qty"] >= 3 else 4
+    else:
+        fit = 8 if last <= risk["capital"] / 10 else 6 if last <= risk["capital"] / 4 else 3
+    parts = {"tradability": trad, "entry": entry, "catalyst": cat, "volume": vol, "quality": qual, "fit": fit}
+    total = sum(parts[k] * w for k, w in WEIGHTS)
+    if v in HARD_STOP:
+        total = min(total, 3.0)
+    if cat <= 2.0 and total > 4.5:
+        total = 4.5                                                     # no visible reason, or bad news: never better than a C
+    total = round(max(0.0, min(10.0, total)), 1)
+    rating = "A" if total >= 7.5 else "B" if total >= 6.0 else "C" if total >= 4.5 else "D"
+    return {"parts": {k: round(float(x), 1) for k, x in parts.items()}, "total": total, "rating": rating, "catalyst_note": cat_note}
+
+
 ORDER = {"PLAN": 0, "WATCH": 1, "EXTENDED": 2, "WIDE STOP": 3, "TOO BIG": 4, "BROKEN": 5, "LOCKED": 6, "ILLIQUID": 7, "FALLING": 8}
 
 
 def build_runners(quotes: Dict, rvol: Dict, names: Dict, settings: Dict, now_utc, load: Callable[[str], Dict], bars_from_series: Callable,
-                  log: Callable[[str], None] = lambda m: None, pause_fn: Callable[[], None] = lambda: None) -> Dict:
+                  log: Callable[[str], None] = lambda m: None, pause_fn: Callable[[], None] = lambda: None, news_fn: Callable = fetch_news) -> Dict:
     """Finds every stock in `quotes` already up/down min_move_pct to max_move_pct, reads its candles, and judges it."""
     c = cfg_of(settings)
     risk, filters = settings["risk"], settings["filters"]
@@ -202,9 +300,26 @@ def build_runners(quotes: Dict, rvol: Dict, names: Dict, settings: Dict, now_utc
             r["links"] = {"News": "https://www.google.com/search?q=%s+share+news&tbm=nws" % sym, "NSE page and announcements": "https://www.nseindia.com/get-quotes/equity?symbol=%s" % sym,
                           "Fundamentals": "https://www.screener.in/company/%s/" % sym, "Chart": "https://in.tradingview.com/chart/?symbol=NSE%%3A%s" % sym}
             rows.append(r)
-    rows.sort(key=lambda r: (ORDER.get(r["verdict"], 9), -(r["rvol"] or 0), -r["value_cr"]))
+    for r in rows:                                                       # the "search the internet" step: latest headlines per stock
+        r["news"] = None
+        if r["verdict"] not in ("LOCKED", "ILLIQUID", "FALLING"):
+            try:
+                pause_fn()
+                r["news"] = news_fn(r["symbol"], r["name"])
+            except Exception:
+                r["news"] = None
+        r["score"] = score_row(r, r["news"], risk)
+    live = sorted((r for r in rows if r["verdict"] not in HARD_STOP), key=lambda r: (-r["score"]["total"], ORDER.get(r["verdict"], 9), -(r["rvol"] or 0)))
+    for i, r in enumerate(live, 1):
+        r["rank"] = i
+    for r in rows:
+        r.setdefault("rank", None)
+    rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, ORDER.get(r["verdict"], 9), -r["value_cr"]))
+    top = next((r for r in rows if r["rank"] == 1 and r["verdict"] == "PLAN" and r["score"]["total"] >= 6.0), None)
+    if top:
+        top["top_pick"] = True
     n_plan = sum(1 for r in rows if r["verdict"] == "PLAN")
-    return {"rows": rows, "found": total, "analysed": min(total, c["max_names"]), "failed": failed, "plans": n_plan,
+    return {"top_pick": top["symbol"] if top else None, "rows": rows, "found": total, "analysed": min(total, c["max_names"]), "failed": failed, "plans": n_plan,
             "config": {k: c[k] for k in ("min_move_pct", "max_move_pct", "min_turnover_cr", "min_rvol")},
             "note": "A stock up 10-20% is moving on news, results or an operator. The screener cannot read the news. Open the News link first: no clear catalyst means no trade."}
 
