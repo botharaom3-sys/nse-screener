@@ -25,6 +25,10 @@ SCHEMA = {
         "backtest_top": (int, 20, 500), "require_regime_up": (bool, None, None), "max_extension_atr": (float, 1, 8), "max_atr_pct": (float, 0.5, 10),
         "min_grade": (str, None, None), "max_correlation": (float, 0.3, 1.0), "gap_stress_mult": (float, 1, 5),
     },
+    "runners": {
+        "min_move_pct": (float, 3, 25), "max_move_pct": (float, 5, 25), "min_turnover_cr": (float, 0, 100000), "min_rvol": (float, 0, 50),
+        "max_giveback_frac": (float, 0.1, 1.0), "pullback_min_pct": (float, 0.2, 10), "max_stop_pct": (float, 0.5, 15), "max_names": (int, 5, 60),
+    },
     "schedule": {
         "enabled": (bool, None, None), "premarket": (str, None, None), "postclose": (str, None, None), "intraday_updates": (bool, None, None), "auto_run_on_open": (bool, None, None),
     },
@@ -42,6 +46,8 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
               "max_position_pct": 40.0, "cost_roundtrip_pct": 0.25, "slippage_pct_per_side": 0.10, "max_charge_share": 0.30,
               "backtest_top": 150, "require_regime_up": True, "max_extension_atr": 3.0, "max_atr_pct": 4.5, "min_grade": "B", "max_correlation": 0.75,
               "gap_stress_mult": 1.5},
+    "runners": {"min_move_pct": 10.0, "max_move_pct": 20.6, "min_turnover_cr": 5.0, "min_rvol": 2.0, "max_giveback_frac": 0.5, "pullback_min_pct": 1.5,
+                "max_stop_pct": 6.0, "max_names": 25},
     "schedule": {"enabled": True, "premarket": "08:30", "postclose": "15:50", "intraday_updates": True, "auto_run_on_open": True},
 }
 

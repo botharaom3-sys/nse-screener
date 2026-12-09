@@ -161,11 +161,42 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function runnersSection() {
+  const R = INTRA && INTRA.runners, rows = (R && R.rows) || [];
+  const sec_ = h("section", { class: "card", style: "border-color:var(--amber, #e5a93b)" });
+  const cfgR = (R && R.config) || { min_move_pct: 10, max_move_pct: 20.6 };
+  const shown = FNO_ONLY ? rows.filter((r) => r.fno) : rows;
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Runners: stocks up or down " + cfgR.min_move_pct + "% to 20% today"),
+    h("div", { class: "row" }, R ? h("span", { class: "pill" }, R.found + " found · " + R.plans + " with a plan") : null,
+      shown.length ? h("button", { class: "btn", onclick: () => csv(shown.map((r) => ({ ...r, ...(r.plan || {}), why: (r.why || []).join(" ") })), [["symbol", "Stock"], ["name", "Company"], ["change_pct", "Move %"], ["last", "Price"], ["verdict", "Verdict"], ["entry", "Entry"], ["stop", "Stop"], ["target1", "Target 1"], ["qty", "Qty"], ["max_loss", "Risk Rs"], ["rvol", "Volume x"], ["value_cr", "Traded Rs cr"], ["why", "Why"]], "runners.csv") }, "Download CSV") : null)));
+  sec_.append(h("div", { class: "banner warn" }, h("b", {}, "These are the dangerous ones, so every stock gets a verdict. "), "A stock up 10-20% is moving on news, results or an operator that this page cannot read. Most of the profit is already gone by the time it shows here, and a bad entry loses fast. ",
+    h("b", {}, "PLAN"), " means it has pulled back and is holding above VWAP on heavy volume, so a re-break entry, stop and quantity (sized to your loss limit) are worked out. Anything else is shown so you know why NOT to trade it. ",
+    h("b", {}, "Open the News link first: no clear reason for the move means no trade.")));
+  if (INTRA && INTRA.runners_error) sec_.append(h("div", { class: "banner bad" }, INTRA.runners_error));
+  if (!R) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No runners result yet. It is produced by the intraday scan while NSE is open.")); return sec_; }
+  if (!shown.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No stock is up or down " + cfgR.min_move_pct + "% or more in the last scan" + (FNO_ONLY ? " (F&O filter on)" : "") + ". That is a normal answer on a quiet day.")); return sec_; }
+  const vCls = (v) => (v === "PLAN" ? "green" : v === "WATCH" ? "amber" : v === "EXTENDED" ? "amber" : "red");
+  const body = shown.map((r) => {
+    const p = r.plan, ok = r.verdict === "PLAN";
+    const links = Object.entries(r.links || {}).flatMap(([k, v]) => [h("a", { href: v, target: "_blank", rel: "noopener" }, k), " · "]);
+    return h("tr", {}, h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)),
+      h("td", { "data-l": "Move today" }, h("span", { class: r.change_pct > 0 ? "green" : "red" }, (r.change_pct > 0 ? "+" : "") + fmt(r.change_pct, 1) + "%"), h("div", { class: "note" }, "gap " + fmt(r.gap_pct, 1) + "% · " + fmt(r.from_high_pct, 1) + "% below high")),
+      h("td", { "data-l": "Price" }, fmt(r.last), h("div", { class: "note" }, "VWAP " + fmt(r.vwap))),
+      h("td", { "data-l": "Volume / traded" }, (r.rvol == null ? "-" : fmt(r.rvol, 1) + "x") + " · ₹" + fmt(r.value_cr, 1) + " cr", r.typical_value_cr ? h("div", { class: "note" }, "normal full day ₹" + fmt(r.typical_value_cr, 1) + " cr") : null),
+      h("td", { "data-l": "Verdict" }, h("span", { class: "pill " + vCls(r.verdict) }, h("b", {}, r.verdict))),
+      h("td", { "data-l": "Plan (paper trade)" }, p && (ok || r.verdict === "WATCH") ? h("div", {}, h("div", {}, "Buy above ", h("b", {}, fmt(p.entry)), " · stop ", h("b", {}, fmt(p.stop)), " (", fmt(p.stop_pct, 1), "%)"), h("div", {}, "Target 1 ", h("b", {}, fmt(p.target1)), " (", fmt(p.rr1, 1), "R)"),
+        h("div", {}, h("b", {}, p.qty + " shares"), " · ₹" + fmt(p.cost, 0) + " · risk ₹" + fmt(p.max_loss, 0)), r.fno ? h("div", { class: "note", title: r.fno_note || "" }, r.fno_note || "") : null, h("div", { class: "note" }, p.invalid)) : h("span", { class: "muted" }, "none")),
+      h("td", { "data-l": "Why" }, h("ul", { class: "note" }, (r.why || []).map((x) => h("li", {}, x))), h("div", { class: "note" }, h("b", {}, "Check first: "), links)));
+  });
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Stock", "Move today", "Price", "Volume / traded", "Verdict", "Plan (paper trade)", "Why"].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
+  sec_.append(h("div", { class: "note", style: "margin-top:6px" }, "Looked at " + R.analysed + " of " + R.found + " stocks in detail (most traded first)" + (R.failed ? ", " + R.failed + " failed to load" : "") + ". The price limit (circuit) of a stock is not in free data: LOCKED is detected from the price sitting at the day's high on about +5/10/20%. Always confirm in your broker. " + (R.note || "")));
+  return sec_;
+}
 function moversSection() {
   const mv = (INTRA && INTRA.movers) || [];
   const sec_ = h("section", { class: "card" });
   sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Movers radar: stocks in play (information only, NOT recommendations)")));
-  sec_.append(h("div", { class: "banner info" }, "Stocks up or down 3% or more on unusually high volume. Big moves like these are usually driven by news or results that this screener cannot see. By the time a stock is up 8% or more, chasing it has poor reward for the risk, so the screener will not recommend it. The useful ones are the EARLY ones, and the column on the right says why each was or was not recommended."));
+  sec_.append(h("div", { class: "banner info" }, "Stocks up or down 3% or more on unusually high volume. Big moves like these are usually driven by news or results that this screener cannot see. By the time a stock is up 8% or more, chasing it has poor reward for the risk, so the normal intraday table will not recommend it. Stocks at 10-20% are judged separately in the Runners section above. The column on the right says why each was or was not recommended."));
   if (!mv.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No stock is moving 3% or more on unusual volume in the last scan, or the scan has not run yet today.")); return sec_; }
   const stCls = (x) => (x.indexOf("EARLY") === 0 ? "green" : x.indexOf("STRETCHED") === 0 ? "red" : "");
   const rows = mv.map((m) => h("tr", {}, h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, m.symbol), h("div", { class: "co" }, m.name)), h("td", { "data-l": "Move today" }, h("span", { class: m.change_pct > 0 ? "green" : "red" }, (m.change_pct > 0 ? "+" : "") + fmt(m.change_pct, 1) + "%")),
@@ -241,6 +272,7 @@ function render() {
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
   app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
+  app.append(runnersSection());
   app.append(moversSection());
   app.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
     SWING ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + SWING.regime + " — " + SWING.regime_note) : null, skipped(SWING && SWING.skipped)));

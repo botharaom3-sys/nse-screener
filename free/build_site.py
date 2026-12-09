@@ -24,6 +24,7 @@ from app import settings_store as ss                        # noqa: E402
 from app.services import market, swing_screen               # noqa: E402
 import yahoo_intraday                                       # noqa: E402
 import fno as fno_list                                      # noqa: E402
+import runners as runners_mod                               # noqa: E402
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
@@ -232,6 +233,8 @@ def main(argv=None):
                 if doc.get("status") == "ok":
                     fno_list.tag(doc.get("recs", []), fno, risk_cap, "intraday")
                     best_pick.mark(doc.get("recs", []), "intraday", settings["risk"]["max_trades_per_day"])
+                    if doc.get("runners"):
+                        runners_mod.tag_fno(doc["runners"].get("rows", []), fno, risk_cap)
                     write_if_newer(doc, os.path.join(data_dir, "intraday.json"))
                     meta["intraday_ran_at"] = (now + IST).isoformat(timespec="minutes")
                 else:

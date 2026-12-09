@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "backend"))
 from app import engine_bridge as eb            # noqa: E402
 from app import intraday_plus as ip, settings_store as ss      # noqa: E402
 from app.services import intraday, market      # noqa: E402
+import runners as runners_mod                 # noqa: E402
 
 sc, run = eb.sc, eb.engine_run
 IST = datetime.timedelta(hours=5, minutes=30)
@@ -231,6 +232,12 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
             doc["movers"] = build_movers(quotes, rvol, names, f, doc, max_move)
         except Exception as e:
             log("movers radar failed: %s" % e)
+        try:                                                 # stocks up/down 10-20%: tradability verdicts and mechanical plans (free/runners.py)
+            doc["runners"] = runners_mod.build_runners(quotes, rvol, names, settings, now_utc, load, ip.bars_from_series, log)
+            log("Runners: %d stocks at 10-20%%, %d with a plan" % (doc["runners"]["found"], doc["runners"]["plans"]))
+        except Exception as e:
+            log("runners failed: %s" % e)
+            doc["runners_error"] = "Runners list failed this scan: %s" % e
     if failed:
         doc["note"] = "%d of %d quick-pass requests failed, so some stocks were not looked at." % (failed, total)
     return doc
