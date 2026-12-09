@@ -133,6 +133,20 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     return doc
 
 
+def write_if_newer(doc, path):
+    """Never replace a result with an OLDER one (a delayed scheduled run once overwrote fresh swing ideas with data from a day earlier)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            old = json.load(fh)
+        if str(old.get("data_as_of") or "") > str(doc.get("data_as_of") or ""):
+            log("kept the existing %s: its data (%s) is newer than the new scan's data (%s)" % (os.path.basename(path), old.get("data_as_of"), doc.get("data_as_of")))
+            return False
+    except Exception:
+        pass
+    write_json(doc, path)
+    return True
+
+
 def fno_settings(settings):
     """Same quality rules, but no capital limit: used only for the F&O view, where every idea is shown for one lot."""
     s = copy.deepcopy(settings)
@@ -211,14 +225,14 @@ def main(argv=None):
                 doc = build_swing(settings, now, args.pause, symbols, load_evidence(data_dir))
                 fno_list.tag(doc.get("recs", []), fno, risk_cap, "swing")
                 best_pick.mark(doc.get("recs", []), "swing", settings["swing"]["max_open_positions"])
-                write_json(doc, os.path.join(data_dir, "swing.json"))
+                write_if_newer(doc, os.path.join(data_dir, "swing.json"))
                 meta["swing_ran_at"] = (now + IST).isoformat(timespec="minutes")
             else:
                 doc = yahoo_intraday.run_intraday(settings, now, args.pause, log, symbols)
                 if doc.get("status") == "ok":
                     fno_list.tag(doc.get("recs", []), fno, risk_cap, "intraday")
                     best_pick.mark(doc.get("recs", []), "intraday", settings["risk"]["max_trades_per_day"])
-                    write_json(doc, os.path.join(data_dir, "intraday.json"))
+                    write_if_newer(doc, os.path.join(data_dir, "intraday.json"))
                     meta["intraday_ran_at"] = (now + IST).isoformat(timespec="minutes")
                 else:
                     meta["intraday_note"] = doc.get("message")
@@ -229,7 +243,7 @@ def main(argv=None):
                 try:                                          # the F&O view: separate result file, separate error
                     fdoc = run_fno_part(part, settings, now, args.pause, fno, load_evidence(data_dir))
                     if fdoc.get("status") == "ok":
-                        write_json(fdoc, os.path.join(data_dir, "fno_%s.json" % part))
+                        write_if_newer(fdoc, os.path.join(data_dir, "fno_%s.json" % part))
                         meta["fno_%s_ran_at" % part] = (now + IST).isoformat(timespec="minutes")
                     errors.pop("fno_" + part, None)
                     log("F&O %s: %s ideas" % (part, len(fdoc.get("recs", []))))
