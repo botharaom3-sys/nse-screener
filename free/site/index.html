@@ -295,6 +295,66 @@ function moversSection() {
   sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Stock", "Move today", "Price", "Volume vs normal", "Traded", "Stage", "Why recommended or not"].map((x) => h("th", {}, x)))), h("tbody", {}, rows))));
   return sec_;
 }
+const DRAFT = { sym: "", qty: "", plan: "", stop: "", fill: "", exit: "", chg: "50", kind: "paper" };
+function myTrades() { try { return JSON.parse(localStorage.getItem("my_trades") || "[]"); } catch (e) { return []; } }
+function saveMy(a) { try { localStorage.setItem("my_trades", JSON.stringify(a)); } catch (e) {} }
+function dkey(d) { const p = (n) => String(n).padStart(2, "0"); return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+function tradeCalc(t) {
+  const gross = (t.exit - t.fill) * t.qty, net = gross - (t.chg || 0), rps = t.plan - t.stop;
+  return { gross, net, R: rps > 0 ? net / (rps * t.qty) : null, slip: t.plan > 0 ? (t.fill / t.plan - 1) * 100 : null };
+}
+function readinessPanel() {
+  const tr = Object.values((JRN && JRN.trades) || {}).filter((t) => t.status === "CLOSED" && (t.R_net != null || t.R != null));
+  const sec_ = h("section", { class: "card", style: "border-color:var(--amber, #e5a93b)" });
+  sec_.append(h("h2", { style: "font-size:16px" }, "Readiness gate: is the screener proven enough for real money?"));
+  const rs = tr.map((t) => ({ r: t.R_net != null ? t.R_net : t.R, d: String(t.exit_date || t.signal_date || "").slice(0, 10) })).sort((a, b) => a.d.localeCompare(b.d));
+  const n = rs.length, sum = rs.reduce((a, x) => a + x.r, 0), win = rs.filter((x) => x.r > 0).reduce((a, x) => a + x.r, 0), loss = -rs.filter((x) => x.r < 0).reduce((a, x) => a + x.r, 0);
+  let cum = 0, peak = 0, dd = 0; for (const x of rs) { cum += x.r; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); }
+  const ds = rs.map((x) => Date.parse(x.d)).filter((x) => !isNaN(x)), span = ds.length ? (Math.max(...ds) - Math.min(...ds)) / 86400000 : 0;
+  const avg = n ? sum / n : 0, pf = loss > 0 ? win / loss : (win > 0 ? 99 : 0);
+  const gates = [["100 or more closed trades", n >= 100, n + " closed"], ["At least 90 days of history", span >= 90, Math.round(span) + " days"], ["Average trade positive after costs (at least +0.10R)", n > 0 && avg >= 0.1, n ? fmt(avg, 2) + "R" : "no trades"],
+    ["Profit factor at least 1.3", n > 0 && pf >= 1.3, n ? fmt(pf, 2) : "n/a"], ["Worst drawdown no more than 10R (10% of the account at 1% risk)", n > 0 && dd <= 10, n ? fmt(dd, 1) + "R" : "n/a"]];
+  const passed = gates.filter((g) => g[1]).length;
+  sec_.append(h("div", { class: "banner " + (passed === 5 ? "info" : "warn") }, h("b", {}, passed === 5 ? "READY FOR SMALL-LIVE ONLY. " : "NOT READY. "), passed + " of 5 gates passed. " + (passed === 5 ? "Trade at 25% of normal size (about Rs 40 risk) for 50 more trades before scaling, and keep logging every fill." : "Keep paper-trading. Real money on an unproven edge is how most retail traders lose.")));
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("tbody", {}, gates.map((g) => h("tr", {}, h("td", {}, h("b", { class: g[1] ? "green" : "red" }, g[1] ? "PASS" : "NOT YET")), h("td", {}, g[0]), h("td", { class: "mono" }, g[2])))))));
+  sec_.append(h("div", { class: "note" }, "Computed from the screener's own automatic journal (every idea it showed, replayed with costs). Watchlist ideas are included, so this is the honest record of what following the page would have done. 'Small-live' means 25% size, never full size, until 50 live trades confirm it."));
+  return sec_;
+}
+function myTradesPanel() {
+  const all = myTrades(), sec_ = h("section", { class: "card" });
+  const cap = (META.settings && META.settings.max_daily_loss) || 300, wk = 2 * cap, now = new Date(), today = dkey(now);
+  const mon = new Date(now); mon.setDate(now.getDate() - ((now.getDay() + 6) % 7)); const monKey = dkey(mon);
+  const rows = all.map((t) => ({ t, c: tradeCalc(t) }));
+  const td = rows.filter((x) => x.t.day === today), wkRows = rows.filter((x) => x.t.day >= monKey);
+  const dayNet = td.reduce((a, x) => a + x.c.net, 0), wkNet = wkRows.reduce((a, x) => a + x.c.net, 0), last2 = td.slice(-2);
+  const stopDay = dayNet <= -cap || (last2.length === 2 && last2.every((x) => x.c.net < 0)), stopWk = wkNet <= -wk;
+  sec_.append(h("h2", { style: "font-size:16px" }, "My trades: log every fill, and the page will tell you when to stop"));
+  if (stopWk) sec_.append(h("div", { class: "banner bad" }, h("b", {}, "STOP TRADING FOR THE WEEK. "), "Your net result this week is Rs " + fmt(wkNet, 0) + ", past the Rs " + fmt(-wk, 0) + " weekly limit. Close the platform. Review your trades on the weekend and restart on Monday."));
+  else if (stopDay) sec_.append(h("div", { class: "banner bad" }, h("b", {}, "STOP TRADING TODAY. "), "Two losses in a row or a net loss of Rs " + fmt(cap, 0) + " or more (today: Rs " + fmt(dayNet, 0) + "). Do not 'make it back'. That is the trade that ends accounts."));
+  else sec_.append(h("div", { class: "note" }, "Today: Rs " + fmt(dayNet, 0) + " over " + td.length + " trade(s). This week: Rs " + fmt(wkNet, 0) + ". Stop rules: 2 losses in a row, or Rs " + fmt(cap, 0) + " lost in a day, or Rs " + fmt(wk, 0) + " in a week."));
+  const inp = (key, ph, w, type) => h("input", { placeholder: ph, value: DRAFT[key], type: type || "text", inputmode: type === "number" ? "decimal" : null, step: "any", style: "width:" + w + "px;margin:2px", oninput: (e) => { DRAFT[key] = e.target.value; } });
+  const kindSel = h("select", { style: "margin:2px", onchange: (e) => { DRAFT.kind = e.target.value; } }, h("option", { value: "paper", selected: DRAFT.kind === "paper" }, "Paper"), h("option", { value: "live", selected: DRAFT.kind === "live" }, "Live"));
+  const add = () => {
+    const t = { sym: DRAFT.sym.trim().toUpperCase(), qty: +DRAFT.qty, plan: +DRAFT.plan, stop: +DRAFT.stop, fill: +DRAFT.fill, exit: +DRAFT.exit, chg: +DRAFT.chg || 0, kind: DRAFT.kind, day: today };
+    if (!t.sym || !(t.qty > 0) || !(t.plan > 0) || !(t.stop > 0) || !(t.fill > 0) || !(t.exit > 0)) { alert("Fill in stock, quantity, planned entry, stop, actual entry and actual exit."); return; }
+    const a = myTrades(); a.push(t); saveMy(a); Object.assign(DRAFT, { sym: "", qty: "", plan: "", stop: "", fill: "", exit: "" }); render();
+  };
+  sec_.append(h("div", { class: "row", style: "flex-wrap:wrap;gap:2px;margin:6px 0" }, inp("sym", "Stock", 90), inp("qty", "Qty", 60, "number"), inp("plan", "Planned entry", 100, "number"), inp("stop", "Stop", 80, "number"), inp("fill", "Actual entry", 100, "number"), inp("exit", "Actual exit", 90, "number"), inp("chg", "Charges Rs", 80, "number"), kindSel, h("button", { class: "btn", onclick: add }, "Add trade")));
+  sec_.append(h("div", { class: "note" }, "Charges: use the total brokerage, taxes and fees from your broker's contract note for the round trip (about Rs 50 is typical with a flat-fee broker, and it eats a third of a Rs 150 risk). Saved only in this browser."));
+  if (!rows.length) return (sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "No trades logged yet.")), sec_);
+  const n = rows.length, wins = rows.filter((x) => x.c.net > 0).length, net = rows.reduce((a, x) => a + x.c.net, 0), Rs = rows.filter((x) => x.c.R != null).map((x) => x.c.R), slips = rows.filter((x) => x.c.slip != null).map((x) => x.c.slip);
+  const lost = rows.reduce((a, x) => a + Math.max(0, (x.t.fill - x.t.plan) * x.t.qty), 0), chg = rows.reduce((a, x) => a + (x.t.chg || 0), 0);
+  sec_.append(h("div", { class: "row", style: "gap:22px;flex-wrap:wrap;margin:8px 0" },
+    h("div", {}, h("div", { class: "note" }, "Trades (" + rows.filter((x) => x.t.kind === "live").length + " live)"), h("b", {}, n + " of 100 needed")), h("div", {}, h("div", { class: "note" }, "Win rate"), h("b", {}, fmt(100 * wins / n, 0) + "%")),
+    h("div", {}, h("div", { class: "note" }, "Net result after charges"), h("b", { class: net >= 0 ? "green" : "red" }, "Rs " + fmt(net, 0))), h("div", {}, h("div", { class: "note" }, "Average R"), h("b", {}, Rs.length ? fmt(Rs.reduce((a, b) => a + b, 0) / Rs.length, 2) : "n/a")),
+    h("div", {}, h("div", { class: "note" }, "Average slippage vs plan"), h("b", {}, slips.length ? fmt(slips.reduce((a, b) => a + b, 0) / slips.length, 2) + "%" : "n/a")), h("div", {}, h("div", { class: "note" }, "Paid in charges / slippage"), h("b", {}, "Rs " + fmt(chg, 0) + " / Rs " + fmt(lost, 0)))));
+  const body = rows.slice().reverse().slice(0, 40).map((x) => h("tr", {}, h("td", {}, x.t.day), h("td", {}, h("b", {}, x.t.sym), " ", h("span", { class: "note" }, x.t.kind)), h("td", {}, x.t.qty), h("td", {}, fmt(x.t.plan) + " → " + fmt(x.t.fill)), h("td", {}, fmt(x.t.stop)), h("td", {}, fmt(x.t.exit)),
+    h("td", { class: x.c.net >= 0 ? "green" : "red" }, "Rs " + fmt(x.c.net, 0)), h("td", {}, x.c.R == null ? "-" : fmt(x.c.R, 2) + "R"), h("td", { class: "note" }, x.c.slip == null ? "-" : fmt(x.c.slip, 2) + "%"),
+    h("td", {}, h("button", { class: "btn", onclick: () => { const a = myTrades(); a.splice(all.indexOf(x.t), 1); saveMy(a); render(); } }, "Delete"))));
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Date", "Stock", "Qty", "Planned → actual entry", "Stop", "Exit", "Net", "R", "Slippage", ""].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
+  sec_.append(h("button", { class: "btn", style: "margin-top:6px", onclick: () => csv(rows.map((x) => ({ ...x.t, net: x.c.net, R: x.c.R, slip: x.c.slip })), [["day", "Date"], ["sym", "Stock"], ["kind", "Type"], ["qty", "Qty"], ["plan", "Planned entry"], ["fill", "Actual entry"], ["stop", "Stop"], ["exit", "Exit"], ["chg", "Charges"], ["net", "Net Rs"], ["R", "R"], ["slip", "Slippage %"]], "my_trades.csv") }, "Download my trades (CSV)"));
+  return sec_;
+}
 function journalSection() {
   const sec_ = h("section", { class: "card" });
   sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Forward test: automatic paper-trading journal"), h("a", { class: "btn", href: "data/journal.csv", download: "journal.csv" }, "Download all (CSV)")));
@@ -384,7 +444,7 @@ function render() {
     FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
   if (fpo.length) put("fno", sec("F&O positional calls", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
   if (fwl.length) put("fno", sec("F&O WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
-  put("journal", journalSection());
+  put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
   const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length, journal: 0, market: 0 };
