@@ -30,7 +30,7 @@
     "max_atr_pct": 4.5,
     "max_correlation": 0.75,
     "gap_stress_mult": 1.5,
-    "backtest_top": 150,
+    "backtest_top": 400,
     "only_passed": true
   }
 }
