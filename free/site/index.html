@@ -284,7 +284,7 @@ function runnersSection() {
 }
 function moversSection() {
   const mv = (INTRA && INTRA.movers) || [];
-  const sec_ = h("section", { class: "card" });
+  const sec_ = h("section", { class: "card", id: "radar" });
   sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Movers radar: stocks in play (information only, NOT recommendations)")));
   sec_.append(h("div", { class: "banner info" }, "Stocks up or down 3% or more on unusually high volume. Big moves like these are usually driven by news or results that this screener cannot see. By the time a stock is up 8% or more, chasing it has poor reward for the risk, so the normal intraday table will not recommend it. Stocks at 10-20% are judged separately in the Runners section above. The column on the right says why each was or was not recommended."));
   if (!mv.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No stock is moving 3% or more on unusual volume in the last scan, or the scan has not run yet today.")); return sec_; }
@@ -356,7 +356,7 @@ function myTradesPanel() {
   return sec_;
 }
 function journalSection() {
-  const sec_ = h("section", { class: "card" });
+  const sec_ = h("section", { class: "card", id: "journal" });
   sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Forward test: automatic paper-trading journal"), h("a", { class: "btn", href: "data/journal.csv", download: "journal.csv" }, "Download all (CSV)")));
   if (!JRN || !JRN.summary) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "The journal starts with the next scan. Every idea shown on this page is logged automatically, then checked against what the market did afterwards.")); return sec_; }
   const tr = Object.values(JRN.trades || {});

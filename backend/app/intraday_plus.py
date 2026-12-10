@@ -20,12 +20,12 @@ CLOSE_T = datetime.time(15, 30)
 BAR_MIN = 5
 TICK = 0.05
 
-STRATEGY_NAMES = {"ORB": "Opening Range Breakout", "VWAP": "VWAP Break", "EMAX": "EMA 9/21 Cross", "ST": "Supertrend Flip"}
+STRATEGY_NAMES = {"ORB": "Opening Range Breakout", "VWAP": "VWAP Break", "EMAX": "EMA 9/21 Cross", "ST": "Supertrend Flip", "GAP": "Gap & Go (early mover)"}
 
 DEFAULT_CFG = {
     "or_minutes": 15, "atr_mult": 1.5, "t1_r": 1.5, "t2_r": 2.5, "min_rr": 1.5,
     "min_confirmations": 5, "min_rel_volume": 1.2, "min_room_r": 1.0, "max_signal_age_bars": 3,
-    "max_stop_pct": 3.0, "allow_short": True, "max_day_move_pct": 6.0, "max_vwap_ext_pct": 3.5, "rsi_len": 14, "st_len": 10, "st_mult": 3.0,
+    "max_stop_pct": 3.0, "allow_short": True, "max_day_move_pct": 6.0, "max_vwap_ext_pct": 3.5, "gap_min_pct": 1.5, "gap_max_pct": 6.0, "gap_min_rvol": 3.0, "gap_t1_r": 2.0, "gap_t2_r": 3.0, "early_until": "11:00", "rsi_len": 14, "st_len": 10, "st_mult": 3.0,
     "no_entries_after": "15:00", "flat_by": "15:10",
 }
 
@@ -344,6 +344,101 @@ def evaluate(bars: List[Dict], ind: Dict, k: int, cfg: Dict, ctx: Optional[Dict]
         "score_parts": {nm: round(v * w, 1) for nm, (v, w) in parts.items()}, "score_max": {nm: w for nm, (_, w) in parts.items()},
         "checks": {nm: bool(ok) for nm, ok in checks.items()}, "rsi": round(rsi, 1), "rel_volume": None if rel is None else round(rel, 2),
         "vwap": round(ind["vwap"][k], 2), "htf": htf, "room_r": None if room is None else round(room, 2),
+        "or_high": orh, "or_low": orl, "reasons": why,
+    }, ""
+
+
+def evaluate_gap(bars: List[Dict], ind: Dict, k: int, cfg: Dict, ctx: Optional[Dict] = None) -> Tuple[Optional[Dict], str]:
+    """EARLY MOVER ('gap and go'). Every rule below must be true, otherwise there is no idea:
+    a real gap (not too small, not exhausted), unusual volume for this time of day, the gap is holding, price is on the right side of VWAP
+    and in the strong part of the day's range, a fresh close beyond the opening range, and the stock is not yet past the chase limit.
+    Only before cfg['early_until']. Works from the 4th candle, so it does not need the long-warm-up indicators."""
+    ctx = ctx or {}
+    n_range = cfg["or_minutes"] // BAR_MIN
+    age = cfg["max_signal_age_bars"]
+    day = ind["days"][k]
+    f = ind["first"][day]
+    if not ind["contig"][k]:
+        return None, "a 5-minute bar is missing today"
+    if k - f + 1 < n_range + 1:
+        return None, "opening range not complete"
+    t_end = bars[k]["start"] + datetime.timedelta(minutes=BAR_MIN)
+    if t_end.time() > hhmm(cfg["early_until"]) and t_end.date() == day:
+        return None, "after the early-mover window (%s)" % cfg["early_until"]
+    pc, rv = ctx.get("prev_close"), ctx.get("rvol")
+    if not pc:
+        return None, "previous close unknown"
+    c = [b["c"] for b in bars]
+    day_bars = bars[f:k + 1]
+    o_day = bars[f]["o"]
+    gap = (o_day / pc - 1) * 100.0
+    d = 1 if gap > 0 else -1
+    g = abs(gap)
+    if g < cfg["gap_min_pct"]:
+        return None, "gap is %+.1f%%, below the %.1f%% needed for an early mover" % (gap, cfg["gap_min_pct"])
+    if g > cfg["gap_max_pct"]:
+        return None, "gap is %+.1f%%, bigger than %.1f%%: exhaustion and circuit risk, not an entry" % (gap, cfg["gap_max_pct"])
+    if d == -1 and not cfg["allow_short"]:
+        return None, "short signals are switched off"
+    if rv is None or rv < cfg["gap_min_rvol"]:
+        return None, "volume is only %s normal for this time, below the %.1fx needed" % ("n/a" if rv is None else "%.1fx" % rv, cfg["gap_min_rvol"])
+    close = c[k]
+    day_move = (close / pc - 1) * 100.0
+    if day_move * d <= 0:
+        return None, "price has fallen back through the previous close"
+    cap = cfg.get("max_day_move_pct")
+    if cap and day_move * d > cap:
+        return None, "already %+.1f%% on the day, past your %.1f%% chase limit" % (day_move, cap)
+    hi, lo = max(b["h"] for b in day_bars), min(b["l"] for b in day_bars)
+    gap_half = pc + 0.5 * (o_day - pc)
+    if (d == 1 and lo <= gap_half) or (d == -1 and hi >= gap_half):
+        return None, "the gap is filling: price traded back through half of the gap"
+    vw = ind["vwap"][k]
+    if vw is None or (close <= vw if d == 1 else close >= vw):
+        return None, "price is on the wrong side of VWAP"
+    loc = (close - lo) / (hi - lo) if hi > lo else 0.5
+    loc = loc if d == 1 else 1 - loc
+    if loc < 0.6:
+        return None, "price is only in the %d%% mark of today's range, not strong enough" % round(loc * 100)
+    orh, orl = or_levels(bars, ind, k, n_range)
+    if orh is None:
+        return None, "opening range unknown"
+    level = orh if d == 1 else orl
+    hit = (lambda j: c[j] > orh) if d == 1 else (lambda j: c[j] < orl)
+    window = range(max(f + n_range, k - age + 1), k + 1)
+    first_break = next((j for j in range(f + n_range, k + 1) if hit(j)), None)
+    if first_break is None or first_break not in window or not all(hit(j) for j in range(first_break, k + 1)):
+        return None, "no fresh close beyond the opening range in the last %d candles" % age
+    entry = round(close, 2)
+    stop = tick_down(orl) if d == 1 else tick_up(orh)
+    risk = abs(entry - stop)
+    if risk <= 0 or (d == 1 and stop >= entry) or (d == -1 and stop <= entry):
+        return None, "stop could not be placed"
+    if risk / entry * 100 > cfg["max_stop_pct"]:
+        return None, "stop (opening-range %s) is %.1f%% away, wider than the %.1f%% limit" % ("low" if d == 1 else "high", risk / entry * 100, cfg["max_stop_pct"])
+    if risk / entry * 100 < 0.15:
+        return None, "stop is only %.2f%% away: too tight, noise would stop it out" % (risk / entry * 100)
+    r1, r2 = max(cfg["gap_t1_r"], cfg["min_rr"]), max(cfg["gap_t2_r"], cfg["gap_t1_r"] + 0.5)
+    t1 = tick_up(entry + r1 * risk) if d == 1 else tick_down(entry - r1 * risk)
+    t2 = tick_up(entry + r2 * risk) if d == 1 else tick_down(entry - r2 * risk)
+    atr = ind["atr"][k] or risk / 1.5
+    nifty = ctx.get("nifty_change_pct")
+    rs_diff = None if nifty is None else (day_move - nifty) * d
+    parts = {"Volume surge": (min(1.0, rv / 8.0), 30), "Gap quality": (max(0.0, 1.0 - abs(g - 3.0) / 3.5), 15), "Strength in range": (min(1.0, (loc - 0.6) / 0.4), 20),
+             "Breakout freshness": (max(0.0, 1 - (k - first_break) / max(1, age)), 15), "Relative strength": (0.5 if rs_diff is None else (max(-1.0, min(1.0, rs_diff / 3.0)) + 1) / 2, 20)}
+    score = sum(v * w for v, w in parts.values())
+    checks = {"Gap %.1f%% (needs %.1f%% to %.1f%%)" % (g, cfg["gap_min_pct"], cfg["gap_max_pct"]): True, "Volume %.1fx normal (needs %.1fx)" % (rv, cfg["gap_min_rvol"]): True, "Gap is holding": True,
+              "Right side of VWAP": True, "Strong part of today's range": True, "Fresh close beyond the opening range": True, "Not past the chase limit": True}
+    why = ["Opened %+.1f%% from yesterday's close (Rs %.2f) on %.1fx the usual volume for this time" % (gap, pc, rv),
+           "The gap is holding (day %s Rs %.2f is beyond half the gap) and price is %s VWAP Rs %.2f" % ("low" if d == 1 else "high", lo if d == 1 else hi, "above" if d == 1 else "below", vw),
+           "Closed %s the %d-minute opening range (Rs %.2f) within the last %d candles; stock is %+.1f%% on the day, inside your %.1f%% chase limit" % ("above" if d == 1 else "below", cfg["or_minutes"], level, age, day_move, cap or 99),
+           "Stop at the opening-range %s Rs %.2f (%.1f%% away); targets %.1fR and %.1fR" % ("low" if d == 1 else "high", stop, risk / entry * 100, r1, r2)]
+    return {
+        "direction": "BUY" if d == 1 else "SELL", "d": d, "bar_index": k, "bar_start": bars[k]["start"], "signal_time": t_end,
+        "entry": entry, "stop": stop, "target1": t1, "target2": t2, "risk_per_share": round(risk, 2), "rr1": round(r1, 2), "rr2": round(r2, 2), "atr": round(atr, 2),
+        "strategy": STRATEGY_NAMES["GAP"], "strategy_code": "GAP", "strategies": [STRATEGY_NAMES["GAP"]], "timeframe": "5-minute (opening range, before %s)" % cfg["early_until"],
+        "score": round(score, 1), "score_parts": {nm: round(v * w, 1) for nm, (v, w) in parts.items()}, "score_max": {nm: w for nm, (_, w) in parts.items()},
+        "checks": checks, "rsi": None if ind["rsi"][k] is None else round(ind["rsi"][k], 1), "rel_volume": round(rv, 2), "vwap": round(vw, 2), "htf": d, "room_r": None,
         "or_high": orh, "or_low": orl, "reasons": why,
     }, ""
 

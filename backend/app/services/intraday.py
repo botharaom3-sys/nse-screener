@@ -121,8 +121,14 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
         ctx = {"day_change_pct": ((q["last"] / q["prev_close"] - 1) * 100) if q and q.get("prev_close") else None, "nifty_change_pct": nifty_chg}
         ind = ip.prepare(bars, cfg)
         sig, why = ip.evaluate(bars, ind, len(bars) - 1, cfg, ctx)
-        if not sig:
-            reviewed[sym] = why
+        gctx = dict(ctx, prev_close=(q or {}).get("prev_close"), rvol=(q or {}).get("rvol"))
+        gsig, gwhy = ip.evaluate_gap(bars, ind, len(bars) - 1, cfg, gctx)
+        if gsig:
+            sig = gsig                       # the early-mover rules are the more specific description of this stock, so they win
+        elif not sig:
+            pc_ = gctx.get("prev_close")
+            gap_ = (bars[ind["first"][ind["days"][-1]]]["o"] / pc_ - 1) * 100.0 if pc_ else 0.0
+            reviewed[sym] = ("%s | early-mover rules: %s" % (why, gwhy)) if abs(gap_) >= 0.6 * cfg["gap_min_pct"] else why
         if sig and settings["intraday"]["market_alignment"]:
             nd = (idx.get("NIFTY 50") or {}).get("direction")
             if nd and ((sig["direction"] == "BUY" and nd == "BEARISH") or (sig["direction"] == "SELL" and nd == "BULLISH")):

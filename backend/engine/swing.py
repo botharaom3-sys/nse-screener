@@ -20,12 +20,13 @@ import scanner as sc
 
 WARMUP = 210            # bars needed before any signal: 200-day average plus its 20-day slope
 RANGE_ONLY = ("RANGE",)          # setups that only run when the market is sideways (a range, not a trend)
-MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL")     # setups that need an up-trending market and relative strength
+MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL", "COIL")     # setups that need an up-trending market and relative strength
 SETUP_LABEL = {
     "BREAKOUT": "Breakout to a new high on heavy volume",
     "PULLBACK": "Pullback to the 20-day average in a leader",
     "NR7": "Narrow-range squeeze in a leader",
     "RSI2": "Sharp dip in an up-trending stock (Connors RSI-2)",
+    "COIL": "Coil: tight, quiet consolidation just below a 52-week high in a leader (pre-breakout)",
     "POSITIONAL": "Positional: 6-month high breakout in a leader (hold weeks, trail the 50-day average)",
     "RANGE": "Sideways market: bounce off the support of a proven range (target the middle of the range)",
 }
@@ -418,8 +419,38 @@ def setup_range(bars, ind, i, f, rs=None):
         "Target is the middle of the range (Rs %.2f); stop is under support (Rs %.2f). A close below support means the range has failed: leave." % (mid, stop)])
 
 
+def setup_coil(bars, ind, i, f, rs=None):
+    """PRE-BREAKOUT. Every rule must be true: a leader (trend template and relative strength) sitting within 8% of its 52-week high, in a tight 10-day range,
+    with volatility shrinking against a month ago, volume drying up, and the close in the upper half of that range. The idea is a buy-stop just above the
+    10-day high, so you only enter if the stock actually breaks out; if it never does, nothing happens."""
+    b, sw = bars[i], f["swing"]
+    if i < 60 or not _liquid(bars, ind, i, f) or not stage2(bars, ind, i) or not _rs_ok(rs, f):
+        return None
+    atr, atr_prev, hh, vavg, ema20, s50, s50_prev = ind["atr"][i], ind["atr"][i - 20], ind["hh252"][i], ind["vol50p"][i], ind["ema20"][i], ind["sma50"][i], ind["sma50"][i - 10]
+    if None in (atr, atr_prev, hh, vavg, ema20, s50, s50_prev) or atr <= 0 or atr_prev <= 0 or vavg <= 0:
+        return None
+    hi10 = max(x["h"] for x in bars[i - 9:i + 1])
+    lo10 = min(x["l"] for x in bars[i - 9:i + 1])
+    rng10 = hi10 - lo10
+    vol5 = sum(x["v"] for x in bars[i - 4:i + 1]) / 5.0
+    if (rng10 <= 0 or b["c"] < 0.92 * hh or rng10 / b["c"] > 0.08 or atr / b["c"] > 0.03 or atr > 0.85 * atr_prev or vol5 > 0.85 * vavg
+            or (b["c"] - lo10) / rng10 < 0.5 or b["c"] <= ema20 or s50 <= s50_prev or b["c"] >= hi10 * 1.0001 and b["c"] > ind["hh55p"][i]):
+        return None
+    trigger = _tick_above(hi10)
+    lv = _levels(trigger, lo10 - 0.25 * atr, atr, 3.0, sw)
+    if not lv:
+        return None
+    stop, target, risk = lv
+    return _sig("COIL", "stop", trigger, stop, target, risk, 5, 25, atr, [
+        "Leader: trend template met, within %.1f%% of its 52-week high (Rs %.2f)" % ((1 - b["c"] / hh) * 100, hh),
+        "Tight 10-day range of only %.1f%% (Rs %.2f to Rs %.2f); volatility is %.0f%% of a month ago" % (rng10 / b["c"] * 100, lo10, hi10, atr / atr_prev * 100),
+        "Volume is drying up: the last 5 days averaged %.0f%% of the 50-day average" % (vol5 / vavg * 100),
+        "Close is in the upper part of the range, above the 20-day average, with the 50-day average rising",
+        "Buy only if it breaks above Rs %.2f (the 10-day high); the stop sits under the range at Rs %.2f" % (trigger, stop)])
+
+
 SETUPS = collections.OrderedDict([("BREAKOUT", setup_breakout), ("PULLBACK", setup_pullback),
-                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional), ("RANGE", setup_range)])
+                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional), ("COIL", setup_coil), ("RANGE", setup_range)])
 
 
 # ---------------------------------------------------------------- market regime (Nifty 50)

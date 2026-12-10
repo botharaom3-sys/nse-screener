@@ -217,6 +217,8 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
     idx = {"NIFTY 50": index_row("^NSEI", now_utc), "BANK NIFTY": index_row("^NSEBANK", now_utc)}
     br = market.breadth(quotes, identity, f)
     rvol = {sym: rvol_same_time(stage1[sym], now_utc) for sym in quotes if sym in stage1}
+    for sym in quotes:
+        quotes[sym]["rvol"] = rvol.get(sym)
     max_move = float(cfg.get("max_day_move_pct") or 99.0)
     short = shortlist_free(quotes, rvol, f, settings["intraday"]["shortlist"], max_move)
     log("Shortlist: %d stocks (early movers on unusual volume, within the %.1f%% chase limit)" % (len(short), max_move))
