@@ -33,7 +33,7 @@ def run_swing(client, now_utc, settings: Dict, progress: Callable[[str], None] =
     regime = swing.regime_series(idx_bars) if idx_bars else None
     progress("Replaying every setup on every day for %d stocks..." % len(bars_by))
     ctl: Dict = {}
-    res = swing.backtest(bars_by, f, regime=regime, progress=progress, controls=ctl)
+    res = swing.backtest(bars_by, f, regime=regime, progress=progress, controls=ctl, range_regime=swing.range_series(idx_bars) if idx_bars else None)
     eff = ss.effective_max_loss(settings)
     doc = {"as_of": (now_utc + IST).strftime("%Y-%m-%d %H:%M"), "stocks": len(bars_by), "range": years, "regime_filter_used": regime is not None, "setups": {}}
     out = {}

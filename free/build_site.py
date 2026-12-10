@@ -105,7 +105,8 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
     regime = swing.regime_series(idx) if idx else None
     log("Replaying every setup on every day (no peeking at later bars)...")
     ctl = {}
-    res = swing.backtest(bars_by, f, regime=regime, progress=log, controls=ctl)
+    range_regime = swing.range_series(idx) if idx else None
+    res = swing.backtest(bars_by, f, regime=regime, progress=log, controls=ctl, range_regime=range_regime)
     out = {"as_of": (now + IST).strftime("%Y-%m-%d %H:%M"), "stocks": len(bars_by), "range": rng, "regime_filter_used": regime is not None, "setups": {}}
     engine_doc = {"as_of": out["as_of"], "stocks": len(bars_by), "range": rng, "regime_filter_used": regime is not None, "setups": {}}
     for name, trades in res.items():

@@ -19,6 +19,7 @@ import os
 import scanner as sc
 
 WARMUP = 210            # bars needed before any signal: 200-day average plus its 20-day slope
+RANGE_ONLY = ("RANGE",)          # setups that only run when the market is sideways (a range, not a trend)
 MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL")     # setups that need an up-trending market and relative strength
 SETUP_LABEL = {
     "BREAKOUT": "Breakout to a new high on heavy volume",
@@ -26,6 +27,7 @@ SETUP_LABEL = {
     "NR7": "Narrow-range squeeze in a leader",
     "RSI2": "Sharp dip in an up-trending stock (Connors RSI-2)",
     "POSITIONAL": "Positional: 6-month high breakout in a leader (hold weeks, trail the 50-day average)",
+    "RANGE": "Sideways market: bounce off the support of a proven range (target the middle of the range)",
 }
 
 
@@ -104,6 +106,32 @@ def rsi_arr(c, n=14):
     return out
 
 
+def adx_arr(h, l, c, n=14):
+    """Wilder's ADX: trend strength regardless of direction. Below ~20 the market is ranging, above ~25 it is trending."""
+    m = len(c)
+    out = [None] * m
+    if m < 2 * n + 1:
+        return out
+    tr, pdm, mdm = [0.0] * m, [0.0] * m, [0.0] * m
+    for i in range(1, m):
+        up, dn = h[i] - h[i - 1], l[i - 1] - l[i]
+        pdm[i] = up if (up > dn and up > 0) else 0.0
+        mdm[i] = dn if (dn > up and dn > 0) else 0.0
+        tr[i] = max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
+    atr, p, q = sum(tr[1:n + 1]), sum(pdm[1:n + 1]), sum(mdm[1:n + 1])
+    dx = []
+    for i in range(n, m):
+        if i > n:
+            atr, p, q = atr - atr / n + tr[i], p - p / n + pdm[i], q - q / n + mdm[i]
+        pdi, mdi = (100.0 * p / atr, 100.0 * q / atr) if atr > 0 else (0.0, 0.0)
+        dx.append(100.0 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) > 0 else 0.0)
+        if len(dx) == n:
+            out[i] = sum(dx) / n
+        elif len(dx) > n:
+            out[i] = (out[i - 1] * (n - 1) + dx[-1]) / n
+    return out
+
+
 def _roll(a, n, shift, minp, better):
     out, dq = [None] * len(a), collections.deque()
     minp = minp or n
@@ -141,6 +169,7 @@ def indicators(bars):
         "hh252": roll_max(h, 252, minp=200), "ll252": roll_min(l, 252, minp=200),
         "hh55p": roll_max(h, 55, shift=1), "hh126p": roll_max(h, 126, shift=1, minp=100), "ll5": roll_min(l, 5), "hi10c": roll_max(c, 10),
         "rng7min": roll_min(rng, 7),
+        "adx14": adx_arr(h, l, c, 14), "hh40p": roll_max(h, 40, shift=1, minp=35), "ll40p": roll_min(l, 40, shift=1, minp=35),
         "vol50p": [None] + vol_prev[:-1] if vol_prev else [],     # average volume of the 50 days BEFORE each day
         "tv20": sma_arr([c[i] * v[i] for i in range(len(bars))], 20),
     }
@@ -342,8 +371,55 @@ def setup_positional(bars, ind, i, f, rs=None):
         exit_rule="sma50", use_target=False)
 
 
+def _touches(bars, i, level, tol, side, span=40, gap=3):
+    """How many separate times (at least `gap` bars apart) the last `span` days tested a support (side='lo') or resistance (side='hi')."""
+    n, last = 0, -99
+    for j in range(max(0, i - span), i):
+        hit = bars[j]["l"] <= level * (1 + tol) if side == "lo" else bars[j]["h"] >= level * (1 - tol)
+        if hit and j - last >= gap:
+            n += 1
+            last = j
+    return n
+
+
+def setup_range(bars, ind, i, f, rs=None):
+    """Sideways-market playbook: a stock that has traded inside a defined range for 8 weeks (ADX under 22, flat 50-day average,
+    at least two tests of both edges) is back near the bottom and turning up. Buy the turn, stop under support, aim for the middle."""
+    b, sw = bars[i], f["swing"]
+    if not _liquid(bars, ind, i, f) or i < 25:
+        return None
+    hh, ll, adx, atr, r14, s50 = ind["hh40p"][i], ind["ll40p"][i], ind["adx14"][i], ind["atr"][i], ind["rsi14"][i], ind["sma50"][i]
+    s50b, r14p = ind["sma50"][i - 20], ind["rsi14"][i - 1]
+    if None in (hh, ll, adx, atr, r14, s50, s50b, r14p) or atr <= 0 or ll <= 0 or hh <= ll:
+        return None
+    width = (hh - ll) / ll
+    if not (0.07 <= width <= 0.25) or adx >= 22 or abs(s50 / s50b - 1) > 0.04 or atr / b["c"] > 0.05:
+        return None
+    pos = (b["c"] - ll) / (hh - ll)
+    if pos > 0.25 or b["c"] < ll * 0.995 or b["l"] < ll - 0.5 * atr:
+        return None                                              # not at support, or support has already broken
+    if not (b["c"] > b["o"] and b["c"] > bars[i - 1]["c"] and r14 <= 48 and r14 > r14p):
+        return None                                              # needs a turn: green candle, closing up, RSI rising from low ground
+    if _touches(bars, i, ll, 0.015, "lo") < 2 or _touches(bars, i, hh, 0.015, "hi") < 2:
+        return None                                              # an edge that has not been tested twice is not a proven edge
+    trigger = _tick_above(b["h"])
+    stop = min(b["l"], ll) - 0.5 * atr
+    if trigger - stop < sw["min_stop_atr"] * atr:
+        stop = trigger - sw["min_stop_atr"] * atr
+    stop = sc.tick(stop)
+    risk = round(trigger - stop, 2)
+    mid = sc.tick((hh + ll) / 2.0, up=True)
+    if stop <= 0 or risk <= 0 or risk > sw["max_stop_atr"] * atr or (mid - trigger) < 1.5 * risk:
+        return None                                              # the middle of the range must pay at least 1.5 times the risk
+    return _sig("RANGE", "stop", trigger, stop, mid, risk, 3, 10, atr, [
+        "Traded inside a range of %.1f%% (Rs %.2f to Rs %.2f) for 8 weeks; ADX(14) is %.0f, so no trend is running" % (width * 100, ll, hh, adx),
+        "Support tested at least twice and resistance at least twice, and the 50-day average is flat",
+        "Back in the bottom quarter of the range (%.0f%% of the way up) with a green candle and RSI(14) turning up from %.0f" % (pos * 100, r14),
+        "Target is the middle of the range (Rs %.2f); stop is under support (Rs %.2f). A close below support means the range has failed: leave." % (mid, stop)])
+
+
 SETUPS = collections.OrderedDict([("BREAKOUT", setup_breakout), ("PULLBACK", setup_pullback),
-                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional)])
+                                  ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional), ("RANGE", setup_range)])
 
 
 # ---------------------------------------------------------------- market regime (Nifty 50)
@@ -364,6 +440,35 @@ def regime_label(index_bars):
     if c[-1] < s200:
         return "DOWN", c[-1]
     return "MIXED", c[-1]
+
+
+def _range_at(c, h, l, i, adx, s50):
+    if adx[i] is None or s50[i] is None or i < 20 or s50[i - 20] is None:
+        return None
+    return {"adx": round(adx[i], 1), "dist50_pct": round((c[i] / s50[i] - 1) * 100, 1), "slope50_pct": round((s50[i] / s50[i - 20] - 1) * 100, 1)}
+
+
+def range_series(index_bars):
+    """{date: True/False}: True when the index is going sideways: ADX(14) under 22, within 4% of a flat 50-day average (moved under 3% in 20 days)."""
+    c, h, l = [b["c"] for b in index_bars], [b["h"] for b in index_bars], [b["l"] for b in index_bars]
+    adx, s50 = adx_arr(h, l, c, 14), sma_arr(c, 50)
+    out = {}
+    for i, b in enumerate(index_bars):
+        m = _range_at(c, h, l, i, adx, s50)
+        out[b["d"]] = bool(m and m["adx"] < 22 and abs(m["dist50_pct"]) <= 4 and abs(m["slope50_pct"]) <= 3)
+    return out
+
+
+def range_label(index_bars):
+    """(is_sideways, details) for the latest bar; details has the numbers behind the call."""
+    if len(index_bars) < 80:
+        return False, {}
+    c, h, l = [b["c"] for b in index_bars], [b["h"] for b in index_bars], [b["l"] for b in index_bars]
+    adx, s50 = adx_arr(h, l, c, 14), sma_arr(c, 50)
+    m = _range_at(c, h, l, len(c) - 1, adx, s50)
+    if not m:
+        return False, {}
+    return bool(m["adx"] < 22 and abs(m["dist50_pct"]) <= 4 and abs(m["slope50_pct"]) <= 3), m
 
 
 # ---------------------------------------------------------------- one trade, replayed on daily bars (used by backtest AND journal)
@@ -452,7 +557,7 @@ def _control_trade(bars, ind, sig, eligible, f, rng):
     return None
 
 
-def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=None, seed=12345):
+def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=None, seed=12345, range_regime=None):
     """Run every setup over every day of every stock's history; one open trade per stock per setup.
     Returns {setup: [trade dicts]}. regime: {date: bool}, applied to the momentum setups only.
     If `controls` is a dict it is filled with {setup: [matched control trades]} (see _control_trade)."""
@@ -477,6 +582,8 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
                 d = bars[i]["d"]
                 if regime is not None and name in MOMENTUM and not regime.get(d, True):
                     continue
+                if name in RANGE_ONLY and (range_regime is None or not range_regime.get(d, False)):
+                    continue                                   # the range playbook is only tested on days the market was sideways
                 sig = fn(bars, ind, i, f, rs_pct(raw, by_date, sym, i, d))
                 if not sig:
                     continue
@@ -487,7 +594,9 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
                     nxt = t["exit_index"] + 1
                     if controls is not None:
                         pool = s2 if name in MOMENTUM else up
-                        if regime is not None and name in MOMENTUM:
+                        if name in RANGE_ONLY:
+                            pool = [j for j in range(WARMUP, len(bars) - 1) if range_regime and range_regime.get(bars[j]["d"], False)]
+                        elif regime is not None and name in MOMENTUM:
                             pool = [j for j in pool if regime.get(bars[j]["d"], True)]
                         c = _control_trade(bars, ind, sig, pool, f, rng)
                         if c:

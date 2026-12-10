@@ -604,7 +604,7 @@ def cmd_swing_backtest(a):
             say("Could not load the Nifty chart: running without the market-regime filter.")
     say("Replaying every setup on every day (no peeking at later bars)...")
     ctl = {}
-    res = swing.backtest(bars_by, f, regime=regime, progress=say, controls=ctl)
+    res = swing.backtest(bars_by, f, regime=regime, progress=say, controls=ctl, range_regime=swing.range_series(idx) if idx else None)
     doc = {"as_of": sc.to_ist(now).strftime("%Y-%m-%d %H:%M"), "stocks": len(bars_by), "range": a.range,
            "regime_filter_used": regime is not None, "setups": {}}
     print("Swing backtest: %d stocks (%s data), %s of history, daily bars, long only, net of cost assumptions "

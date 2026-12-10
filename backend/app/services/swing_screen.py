@@ -116,6 +116,8 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
     sw = f["swing"]
     raw, by_date = swing.build_rs(like)
     regime, level = swing.regime_label(idx) if idx else ("UNKNOWN", None)
+    range_ok, rinfo = swing.range_label(idx) if idx else (False, {})
+    above50 = above200 = counted = 0                       # market breadth: how many liquid stocks are above their 50 and 200-day averages
     if evidence is None:
         evidence = swing_evidence()
     newest = max(b[-1]["d"] for b in bars_by.values())
@@ -128,8 +130,14 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
             continue
         i = len(bars) - 1
         ind = swing.indicators(bars)
+        if ind["sma50"][i] is not None:
+            counted += 1
+            above50 += 1 if bars[i]["c"] > ind["sma50"][i] else 0
+            above200 += 1 if (ind["sma200"][i] is not None and bars[i]["c"] > ind["sma200"][i]) else 0
         rs = swing.rs_pct(raw, by_date, s, len(like[s]) - 1, like[s][-1]["d"]) if s in like else None
         for name, fn in swing.SETUPS.items():
+            if name in swing.RANGE_ONLY and not range_ok:
+                continue                                   # the sideways playbook only runs when the index is actually sideways
             if regime == "DOWN" and sw["regime_filter"] and name in swing.MOMENTUM:
                 continue
             if settings["swing"]["require_regime_up"] and regime != "UP" and name in swing.MOMENTUM:
@@ -149,7 +157,7 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
             if p["weekly"] == "DOWN" and name in swing.MOMENTUM:
                 skipped.append({"symbol": s, "setup": name, "reason": "weekly trend is down (no higher-time-frame confirmation)"})
                 continue
-            p = swing_research.assess(p, bars, ind, settings, regime, evidence.get(name))
+            p = swing_research.assess(p, bars, ind, settings, "RANGE" if name in swing.RANGE_ONLY else regime, evidence.get(name))
             rs_ = p["research"]
             if swing_research.GRADE_ORDER[rs_["grade"]] > swing_research.GRADE_ORDER[sw_min_grade]:
                 why = [c["name"] + ": " + c["detail"] for c in rs_["checks"] if c["status"] == "fail"] or [rs_["summary"]]
@@ -189,8 +197,28 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
             "DOWN": "Nifty is below its 200-day average: breakout, pullback and squeeze setups are off; only the RSI-2 dip setup runs" if sw["regime_filter"] else "regime filter is off",
             "UNKNOWN": "the Nifty chart is not cached yet, so no regime check was applied"}[regime]
     stale = newest < expected
+    b50 = round(100.0 * above50 / counted, 0) if counted else None
+    b200 = round(100.0 * above200 / counted, 0) if counted else None
+    if range_ok:
+        playbook = "SIDEWAYS. Index ADX(14) is %.0f (under 22 means no trend), %+.1f%% from a flat 50-day average. Breakouts fail in markets like this, so the range-bounce setup is active and momentum setups should be treated with suspicion. Size small, take profits at the middle of the range." % (rinfo.get("adx", 0), rinfo.get("dist50_pct", 0))
+    elif regime == "UP":
+        playbook = "TREND UP. Nifty is above a rising 200-day average and the index is trending (ADX %s). Breakout, pullback and positional setups are on; the range setup is off." % rinfo.get("adx", "n/a")
+    elif regime == "DOWN":
+        playbook = "TREND DOWN. Nifty is below its 200-day average. Cash is a position: only the short RSI-2 dip setup runs, with smaller size."
+    else:
+        playbook = "MIXED / UNCLEAR. Index is between its averages with ADX %s. Be selective; prefer fewer, higher-grade ideas." % rinfo.get("adx", "n/a")
+    market = {"regime": regime, "sideways": bool(range_ok), "adx": rinfo.get("adx"), "dist50_pct": rinfo.get("dist50_pct"), "slope50_pct": rinfo.get("slope50_pct"),
+              "breadth50_pct": b50, "breadth200_pct": b200, "breadth_n": counted,
+              "breadth_read": None if b50 is None else ("weak: under a third of stocks are above their 50-day average" if b50 < 35 else "strong: over two thirds are above their 50-day average" if b50 > 65 else "neutral: the market is split"),
+              "playbook": playbook}
+    rng_real = [p for p in picks if not p.get("watchlist") and p.get("setup") == "RANGE"]
+    rng_watch = [p for p in picks if p.get("watchlist") and p.get("setup") == "RANGE"]
     if regime != "UP" and settings["swing"]["require_regime_up"]:
-        today = "STAND ASIDE: Nifty is not in a clear up-trend (%s), so momentum swing trades are switched off. Waiting is a position too." % regime
+        today = "STAND ASIDE on momentum: Nifty is not in a clear up-trend (%s), so breakout, pullback and positional trades are switched off." % regime
+        if range_ok:
+            today += " The market is SIDEWAYS, so the range playbook is running: %d range idea(s) passed%s." % (len(rng_real), (" and %d more are on the watchlist because the range setup has not yet passed its back-test" % len(rng_watch)) if rng_watch else "")
+        else:
+            today += " Waiting is a position too."
     elif not [p for p in picks if not p.get("watchlist")]:
         today = "NO TRADE: no stock passed every quality and risk check on this close."
     else:
@@ -198,7 +226,7 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
         n_a = sum(1 for p in real if p["research"]["grade"] == "A")
         today = "%d idea(s) passed: %d grade A, %d grade B. Read each research card before acting." % (len(real), n_a, len(real) - n_a)
     return {"kind": "swing", "status": "ok", "today_verdict": today, "signal_date": newest.isoformat(), "data_as_of": newest.isoformat(), "computed_at": (now_utc + IST).isoformat(timespec="seconds"),
-            "regime": regime, "regime_note": note, "recs": picks, "skipped": skipped[:60], "stale": stale,
+            "regime": regime, "regime_note": note, "market": market, "recs": picks, "skipped": skipped[:60], "stale": stale,
             "stale_note": ("The newest daily candle is %s but the latest completed session is %s. Run again; these ideas may be out of date." % (newest, expected)) if stale else "",
             "counts": dict(info, picks=len([p for p in picks if not p.get("watchlist")]), watchlist=len([p for p in picks if p.get("watchlist")]), skipped=len(skipped)), "message": "%d swing ideas (+%d on the watchlist) for the close of %s." % (len([p for p in picks if not p.get("watchlist")]), len([p for p in picks if p.get("watchlist")]), newest)}
 

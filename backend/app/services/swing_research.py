@@ -79,7 +79,9 @@ def assess(p: Dict, bars: List[Dict], ind: Dict, settings: Dict, regime: str, ev
         checks.append({"id": cid, "name": name, "status": status, "detail": detail})
 
     # 1 market regime
-    if regime == "UP":
+    if regime == "RANGE":
+        add("regime", "Market trend (Nifty)", "pass", "Nifty is moving sideways (low ADX): this is the market the range playbook is built for.")
+    elif regime == "UP":
         add("regime", "Market trend (Nifty)", "pass", "Nifty is above a rising 200-day average.")
     elif regime == "MIXED" and not sw["require_regime_up"]:
         add("regime", "Market trend (Nifty)", "warn", "Nifty is between its averages: be selective.")
@@ -87,8 +89,8 @@ def assess(p: Dict, bars: List[Dict], ind: Dict, settings: Dict, regime: str, ev
         add("regime", "Market trend (Nifty)", "fail", "Nifty is not in a clear up-trend (%s). Momentum trades fail more often here." % regime)
     # 2 weekly trend
     wk = p.get("weekly")
-    add("weekly", "Weekly trend", "pass" if wk == "UP" else "warn" if wk in ("MIXED", "UNKNOWN") else "fail",
-        {"UP": "Weekly close is above its 10- and 30-week averages.", "MIXED": "Weekly trend is not clearly up.", "DOWN": "Weekly trend is down.", "UNKNOWN": "Not enough weekly history."}.get(wk, ""))
+    add("weekly", "Weekly trend", "pass" if wk == "UP" else "warn" if (wk in ("MIXED", "UNKNOWN") or (regime == "RANGE" and wk == "DOWN")) else "fail",
+        {"UP": "Weekly close is above its 10- and 30-week averages.", "MIXED": "Weekly trend is not clearly up.", "DOWN": "Weekly trend is down." + (" Expected for a bounce off range support: the stop sits under the range floor." if regime == "RANGE" else ""), "UNKNOWN": "Not enough weekly history."}.get(wk, ""))
     # 3 extension above the 20-day average
     e20 = ind["ema20"][i]
     ext = (close - e20) / atr if (e20 and atr) else None

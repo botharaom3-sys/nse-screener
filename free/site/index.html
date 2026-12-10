@@ -162,6 +162,20 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function marketPanel() {
+  const M = SWING && SWING.market; if (!M) return null;
+  const bar = (pct) => h("div", { style: "height:8px;border-radius:4px;background:var(--line,#243052);overflow:hidden;min-width:120px" }, h("div", { style: "height:100%;width:" + Math.max(0, Math.min(100, pct || 0)) + "%;background:" + (pct < 35 ? "#ef5b6b" : pct > 65 ? "#22c58b" : "#f0b429") }));
+  const tag = M.sideways ? ["SIDEWAYS", "amber"] : M.regime === "UP" ? ["TRENDING UP", "green"] : M.regime === "DOWN" ? ["TRENDING DOWN", "red"] : ["MIXED", "amber"];
+  return h("section", { class: "card", style: "border-color:var(--amber, #e5a93b)" },
+    h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Market playbook: what kind of market is this?"), h("span", { class: "pill " + tag[1] }, h("b", {}, tag[0]))),
+    h("div", { style: "margin:6px 0" }, M.playbook),
+    h("div", { class: "row", style: "gap:22px;flex-wrap:wrap" },
+      h("div", {}, h("div", { class: "note" }, "Nifty ADX(14)"), h("b", {}, M.adx == null ? "n/a" : fmt(M.adx, 0)), h("div", { class: "note" }, M.adx == null ? "" : M.adx < 20 ? "no trend" : M.adx < 25 ? "weak trend" : "trending")),
+      h("div", {}, h("div", { class: "note" }, "Stocks above 50-day average"), h("b", {}, M.breadth50_pct == null ? "n/a" : fmt(M.breadth50_pct, 0) + "%"), M.breadth50_pct == null ? null : bar(M.breadth50_pct)),
+      h("div", {}, h("div", { class: "note" }, "Stocks above 200-day average"), h("b", {}, M.breadth200_pct == null ? "n/a" : fmt(M.breadth200_pct, 0) + "%"), M.breadth200_pct == null ? null : bar(M.breadth200_pct))),
+    M.breadth_read ? h("div", { class: "note", style: "margin-top:6px" }, "Breadth: " + M.breadth_read + " (" + (M.breadth_n || 0) + " liquid stocks counted).") : null,
+    h("div", { class: "note" }, "Rule of thumb used here: ADX under 20-22 means a range, where buying support works and breakouts fail. ADX over 25 means a trend, where pullbacks and breakouts work and fading edges loses."));
+}
 function clientRate(r) {
   const n = (x, d) => (x === null || x === undefined || isNaN(x) ? d : +x);
   const band = (v, steps) => { for (const [lim, sc] of steps) if (v >= lim) return sc; return steps[steps.length - 1][1]; };
@@ -334,6 +348,7 @@ function render() {
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
   app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
+  { const mp = marketPanel(); if (mp) app.append(mp); }
   app.append(clientSection(allSw));
   app.append(runnersSection());
   app.append(moversSection());
