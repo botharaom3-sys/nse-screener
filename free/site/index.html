@@ -162,6 +162,47 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function clientRate(r) {
+  const n = (x, d) => (x === null || x === undefined || isNaN(x) ? d : +x);
+  const band = (v, steps) => { for (const [lim, sc] of steps) if (v >= lim) return sc; return steps[steps.length - 1][1]; };
+  const risk = n(r.risk_per_share, 0), roomR = r.next_resistance && risk > 0 ? (r.next_resistance - n(r.current_price, 0)) / risk : null;
+  const stressX = n(r.max_loss, 0) > 0 ? n(r.stress_loss, 0) / r.max_loss : null;
+  const parts = [
+    ["Trend and momentum", 25, n(r.confirm_score, 50), "daily trend, MACD, RSI, weekly chart"],
+    ["Setup quality", 20, n(r.engine_score, 50), "the screener's own setup rank"],
+    ["Relative strength", 15, n(r.rs, 50), "strength vs the market, 0-100"],
+    ["Reward to risk", 10, band(n(r.reward_risk, 0), [[3, 100], [2, 80], [1.5, 60], [1, 30], [-1, 10]]), "1:" + fmt(r.reward_risk, 1)],
+    ["Room to resistance", 10, roomR === null ? 100 : band(roomR, [[2, 100], [1.5, 75], [1, 50], [-99, 15]]), roomR === null ? "no resistance in the way" : fmt(roomR, 1) + "R to the next resistance"],
+    ["Volume", 5, band(n(r.vol_ratio, 1), [[2, 100], [1.5, 80], [1, 50], [-1, 25]]), fmt(n(r.vol_ratio, 1), 1) + "x the 50-day average"],
+    ["Gap risk", 10, stressX === null ? 50 : band(-stressX, [[-1.5, 100], [-2, 70], [-3, 40], [-99, 10]]), stressX === null ? "n/a" : "a 1-in-100 gap loses " + fmt(stressX, 1) + "x the planned loss"],
+  ];
+  let total = parts.reduce((a, p) => a + p[1] * p[2] / 100, 0);
+  const g = r.research && r.research.grade; total -= g === "B" ? 3 : g === "C" ? 8 : 0;
+  const unproven = !!r.watchlist; if (unproven) total *= 0.85;
+  total = Math.max(0, Math.min(100, Math.round(total * 10) / 10));
+  const rating = total >= 75 ? "A+" : total >= 65 ? "A" : total >= 55 ? "B" : total >= 45 ? "C" : "D";
+  const call = unproven ? "PAPER-TRADE ONLY" : g === "C" ? "WEAK: PASS" : rating === "A+" || rating === "A" ? "CLIENT-READY" : rating === "B" ? "CLIENT-READY WITH CAVEATS" : "PASS";
+  return { total, rating, call, parts, unproven, grade: g, roomR };
+}
+function clientSection(list) {
+  const rated = list.map((r) => ({ r, c: clientRate(r) })).sort((a, b) => b.c.total - a.c.total);
+  const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Client shortlist: swing, positional and watchlist ideas rated, best first"), rated.length ? h("button", { class: "btn", onclick: () => csv(rated.map((x, i) => ({ rank: i + 1, symbol: x.r.symbol, name: x.r.name, rating: x.c.rating, score: x.c.total, call: x.c.call, buy_from: x.r.entry_low, buy_to: x.r.entry_high, stop: x.r.stop, target1: x.r.target1, target2: x.r.target2, rr: x.r.reward_risk, hold: x.r.holding, why: x.r.explanation })), [["rank", "Rank"], ["symbol", "Stock"], ["name", "Company"], ["rating", "Rating"], ["score", "Score /100"], ["call", "Call"], ["buy_from", "Buy from"], ["buy_to", "Buy to"], ["stop", "Stop-loss"], ["target1", "Target 1"], ["target2", "Target 2"], ["rr", "Reward:risk"], ["hold", "Holding"], ["why", "Why"]], "client_shortlist.csv") }, "Download CSV") : null));
+  sec_.append(h("div", { class: "banner warn" }, h("b", {}, "Read before you pitch a client. "), "The score ranks setup quality from trend, momentum, relative strength, reward-to-risk, room to resistance, volume and gap risk. It is not a chance of profit. Ideas marked ", h("b", {}, "PAPER-TRADE ONLY"), " come from setups whose own back-test has NOT passed (no edge over random trades), and their score is cut by 15%. Tell the client that. Paid stock recommendations in India need SEBI registration as a research analyst or investment adviser, and the risk disclosures that come with it."));
+  if (!rated.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No swing, positional or watchlist idea in the last scan.")); return sec_; }
+  const body = rated.map((x, i) => { const r = x.r, c = x.c, col = c.call.startsWith("CLIENT") ? "green" : c.call === "PAPER-TRADE ONLY" ? "amber" : "red";
+    return h("tr", {}, h("td", { "data-l": "Rank" }, h("b", { style: "font-size:18px" }, "#" + (i + 1))),
+      h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, r.symbol), h("div", { class: "co" }, r.name), fnoPill(r)),
+      h("td", { "data-l": "Rating" }, h("b", {}, c.rating), h("div", { class: "note" }, fmt(c.total, 1) + " / 100")),
+      h("td", { "data-l": "Call" }, h("span", { class: "pill " + col }, h("b", {}, c.call)), h("div", { class: "note" }, "risk grade " + (c.grade || "-") + (r.horizon === "positional" ? " · positional" : " · swing"))),
+      h("td", { "data-l": "Trade" }, h("div", {}, "Buy " + fmt(r.entry_low) + " – " + fmt(r.entry_high)), h("div", {}, "Stop ", h("span", { class: "red" }, fmt(r.stop)), " · T1 ", h("span", { class: "green" }, fmt(r.target1)), " · T2 ", h("span", { class: "green" }, fmt(r.target2))), h("div", { class: "note" }, "R:R 1:" + fmt(r.reward_risk, 1) + " · " + (r.holding || ""))),
+      h("td", { "data-l": "Scorecard" }, h("details", {}, h("summary", { class: "note" }, "How it scored"), h("table", { class: "chk" }, h("tbody", {}, c.parts.map((p) => h("tr", {}, h("td", {}, p[0] + " (" + p[1] + "%)"), h("td", { class: "mono" }, fmt(p[2], 0)), h("td", { class: "note" }, p[3])))))),
+        r.watchlist_reason ? h("div", { class: "note amber" }, r.watchlist_reason) : null));
+  });
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Stock", "Rating", "Call", "Trade", "Scorecard"].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
+  sec_.append(h("div", { class: "note", style: "margin-top:6px" }, "Prices are last-close levels from free, delayed data. Confirm every level in your broker before quoting it to a client."));
+  return sec_;
+}
 function runnersSection() {
   const R = INTRA && INTRA.runners, rows = (R && R.rows) || [];
   const sec_ = h("section", { class: "card", style: "border-color:var(--amber, #e5a93b)" });
@@ -293,6 +334,7 @@ function render() {
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
   app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
+  app.append(clientSection(allSw));
   app.append(runnersSection());
   app.append(moversSection());
   app.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
