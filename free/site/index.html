@@ -34,7 +34,7 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null;
+let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -162,6 +162,20 @@ function spark(curve) {
   const line = document.createElementNS(ns, "polyline"); line.setAttribute("points", pts); line.setAttribute("fill", "none"); line.setAttribute("stroke", ys[ys.length - 1] >= 0 ? "#22c58b" : "#ef5b6b"); line.setAttribute("stroke-width", "1.5");
   svg.append(line); return svg;
 }
+function sectorPanel() {
+  const sec_ = h("section", { class: "card" });
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Sector rotation: where the money is going"), SECT && SECT.as_of ? h("span", { class: "pill" }, "as of " + SECT.as_of.replace("T", " ")) : null));
+  if (!SECT || !SECT.rows || !SECT.rows.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No sector data yet. It is built with the daily swing scan (about 16:30 IST); if it stays empty, Yahoo did not return the sector indices.")); return sec_; }
+  const col = { LEADING: "green", IMPROVING: "amber", WEAKENING: "amber", LAGGING: "red" };
+  const sg = (v) => (v > 0 ? "+" : "") + fmt(v, 1) + "%";
+  sec_.append(h("div", { class: "note" }, "Each sector's return minus the Nifty's, over 1 and 3 months. Nifty itself: " + sg(SECT.nifty_1m) + " (1M), " + sg(SECT.nifty_3m) + " (3M). Favour long ideas from LEADING sectors; avoid LAGGING ones."));
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Sector", "State", "vs Nifty 1M", "vs Nifty 3M", "Own return 1M / 3M"].map((x) => h("th", {}, x)))),
+    h("tbody", {}, SECT.rows.map((r) => h("tr", {}, h("td", {}, "#" + r.rank), h("td", {}, h("b", {}, r.sector)), h("td", {}, h("span", { class: "pill " + col[r.state] }, h("b", {}, r.state))),
+      h("td", { class: r.rs_1m > 0 ? "green" : "red" }, sg(r.rs_1m)), h("td", { class: r.rs_3m > 0 ? "green" : "red" }, sg(r.rs_3m)), h("td", { class: "note" }, sg(r.ret_1m) + " / " + sg(r.ret_3m))))))));
+  if (SECT.failed && SECT.failed.length) sec_.append(h("div", { class: "note amber" }, SECT.loaded + " of " + SECT.total + " sector indices loaded. Missing: " + SECT.failed.join(", ") + "."));
+  sec_.append(h("div", { class: "note" }, SECT.note || ""));
+  return sec_;
+}
 function marketPanel() {
   const M = SWING && SWING.market; if (!M) return null;
   const bar = (pct) => h("div", { style: "height:8px;border-radius:4px;background:var(--line,#243052);overflow:hidden;min-width:120px" }, h("div", { style: "height:100%;width:" + Math.max(0, Math.min(100, pct || 0)) + "%;background:" + (pct < 35 ? "#ef5b6b" : pct > 65 ? "#22c58b" : "#f0b429") }));
@@ -201,7 +215,7 @@ function clientRate(r) {
 function clientSection(list) {
   const rated = list.map((r) => ({ r, c: clientRate(r) })).sort((a, b) => b.c.total - a.c.total);
   const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
-  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Client shortlist: swing, positional and watchlist ideas rated, best first"), rated.length ? h("button", { class: "btn", onclick: () => csv(rated.map((x, i) => ({ rank: i + 1, symbol: x.r.symbol, name: x.r.name, rating: x.c.rating, score: x.c.total, call: x.c.call, buy_from: x.r.entry_low, buy_to: x.r.entry_high, stop: x.r.stop, target1: x.r.target1, target2: x.r.target2, rr: x.r.reward_risk, hold: x.r.holding, why: x.r.explanation })), [["rank", "Rank"], ["symbol", "Stock"], ["name", "Company"], ["rating", "Rating"], ["score", "Score /100"], ["call", "Call"], ["buy_from", "Buy from"], ["buy_to", "Buy to"], ["stop", "Stop-loss"], ["target1", "Target 1"], ["target2", "Target 2"], ["rr", "Reward:risk"], ["hold", "Holding"], ["why", "Why"]], "client_shortlist.csv") }, "Download CSV") : null));
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Equity calls: swing and positional, rated and ranked best first"), rated.length ? h("button", { class: "btn", onclick: () => csv(rated.map((x, i) => ({ rank: i + 1, symbol: x.r.symbol, name: x.r.name, rating: x.c.rating, score: x.c.total, call: x.c.call, buy_from: x.r.entry_low, buy_to: x.r.entry_high, stop: x.r.stop, target1: x.r.target1, target2: x.r.target2, rr: x.r.reward_risk, hold: x.r.holding, why: x.r.explanation })), [["rank", "Rank"], ["symbol", "Stock"], ["name", "Company"], ["rating", "Rating"], ["score", "Score /100"], ["call", "Call"], ["buy_from", "Buy from"], ["buy_to", "Buy to"], ["stop", "Stop-loss"], ["target1", "Target 1"], ["target2", "Target 2"], ["rr", "Reward:risk"], ["hold", "Holding"], ["why", "Why"]], "client_shortlist.csv") }, "Download CSV") : null));
   sec_.append(h("div", { class: "banner warn" }, h("b", {}, "Read before you pitch a client. "), "The score ranks setup quality from trend, momentum, relative strength, reward-to-risk, room to resistance, volume and gap risk. It is not a chance of profit. Ideas marked ", h("b", {}, "PAPER-TRADE ONLY"), " come from setups whose own back-test has NOT passed (no edge over random trades), and their score is cut by 15%. Tell the client that. Paid stock recommendations in India need SEBI registration as a research analyst or investment adviser, and the risk disclosures that come with it."));
   if (!rated.length) { sec_.append(h("div", { class: "muted", style: "padding:10px 0" }, "No swing, positional or watchlist idea in the last scan.")); return sec_; }
   const body = rated.map((x, i) => { const r = x.r, c = x.c, col = c.call.startsWith("CLIENT") ? "green" : c.call === "PAPER-TRADE ONLY" ? "amber" : "red";
@@ -324,6 +338,8 @@ function idxCard(name, d) {
 
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
+  const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
+  const eqDetail = h("details", { class: "card" }, h("summary", { style: "cursor:pointer;font-weight:600" }, "Detailed tables and research cards: swing, positional, watchlist (click a row to open its research card)"));
   window.__INTRA = INTRA; window.__SWING = SWING;
   const ms = marketState(), fi = freshIntraday(INTRA), fs = freshSwing(SWING);
   const flt = (a) => bestFirst(FNO_ONLY ? a.filter((r) => r.fno) : a);
@@ -333,11 +349,11 @@ function render() {
   app.append(h("div", { class: "row spread", style: "margin-top:8px" }, h("h1", {}, "NSE Screener ", h("span", { class: "pill" }, "free edition")),
     h("div", { class: "row" }, h("span", { class: "pill" }, "Market " + ms.text), h("button", { class: "btn", style: FNO_ONLY ? "border-color:var(--green)" : "", title: "Show only stocks that have futures and options", onclick: () => { FNO_ONLY = !FNO_ONLY; render(); } }, FNO_ONLY ? "✓ F&O stocks only" : "F&O stocks only"), h("button", { class: "btn", onclick: load }, "↻ Reload"), gh && h("a", { class: "btn", href: gh, target: "_blank", rel: "noopener" }, "Run a fresh scan now ↗"))));
   app.append(h("div", { class: "banner info" }, h("b", {}, "Free data: Yahoo Finance. "), "It is delayed and unofficial, so confirm every price in your broker before acting. Ideas are for research and paper trading, not advice. Rank scores are not probabilities."));
-  if (META.fno) app.append(h("div", { class: "banner " + (META.fno.source === "NSE" ? "info" : "warn") }, h("b", {}, "★ BEST PICK"), " marks the top ideas among those that passed every filter (swing: grade A only, at least 3 shares). It is an order of preference, not a prediction. ", h("b", {}, "F&O list: "), META.fno.count + " stocks. " + META.fno.note + (FNO_ONLY ? " Showing F&O stocks only." : " Use the button on top to show only F&O stocks."), " Your capital is small: one F&O lot usually risks far more than your per-trade limit, so each F&O idea shows whether a lot fits."));
+  if (META.fno) put("market", h("div", { class: "banner " + (META.fno.source === "NSE" ? "info" : "warn") }, h("b", {}, "★ BEST PICK"), " marks the top ideas among those that passed every filter (swing: grade A only, at least 3 shares). It is an order of preference, not a prediction. ", h("b", {}, "F&O list: "), META.fno.count + " stocks. " + META.fno.note + (FNO_ONLY ? " Showing F&O stocks only." : " Use the button on top to show only F&O stocks."), " Your capital is small: one F&O lot usually risks far more than your per-trade limit, so each F&O idea shows whether a lot fits."));
   for (const [k, v] of Object.entries(META.errors || {})) app.append(h("div", { class: "banner bad" }, v, k === "settings" ? "" : " The previous result is still shown."));
   app.append(h("div", { class: "note" }, "Site built " + (META.built_at || "-").replace("T", " ") + " IST · intraday scan " + (META.intraday_ran_at || "never").replace("T", " ") + " · swing scan " + (META.swing_ran_at || "never").replace("T", " ") + (META.settings ? " · capital " + rs(META.settings.capital) + ", max loss per idea " + rs(META.settings.max_loss_per_trade) : "")));
   if (!gh && !SWING && !INTRA) app.append(h("div", { class: "banner warn" }, "No results yet: the first scan has not finished."));
-  if (SWING && SWING.today_verdict) app.append(h("div", { class: "banner " + (SWING.today_verdict.startsWith("STAND ASIDE") || SWING.today_verdict.startsWith("NO TRADE") ? "warn" : "info") }, h("span", { class: "verdict" }, "Swing verdict: "), SWING.today_verdict));
+  if (SWING && SWING.today_verdict) put("equity", h("div", { class: "banner " + (SWING.today_verdict.startsWith("STAND ASIDE") || SWING.today_verdict.startsWith("NO TRADE") ? "warn" : "info") }, h("span", { class: "verdict" }, "Swing verdict: "), SWING.today_verdict));
   const br = INTRA && INTRA.breadth;
   app.append(h("div", { class: "grid", style: "margin-top:12px" }, idxCard("NIFTY 50", INTRA && INTRA.indices && INTRA.indices["NIFTY 50"]), idxCard("BANK NIFTY", INTRA && INTRA.indices && INTRA.indices["BANK NIFTY"]),
     h("div", { class: "card stat" }, h("div", { class: "l" }, "Breadth (liquid stocks)"), h("div", { class: "row" }, h("span", { class: "v green" }, br ? br.bullish : "-"), h("span", { class: "v red" }, br ? br.bearish : "-")), h("div", { class: "note" }, "bullish / bearish: up or down on the day and beyond VWAP")),
@@ -346,34 +362,45 @@ function render() {
   const sec = (title, fresh, recs, cols, name, tbl, extra, skips) => h("section", { class: "card" }, h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, title),
     h("div", { class: "row" }, h("span", { class: "pill " + fresh.cls }, fresh.text), recs.length ? h("button", { class: "btn", onclick: () => csv(recs.map((r) => ({ ...r, reason: (r.reasons || []).join(" | "), timeframe: r.timeframe, grade: r.research ? r.research.grade : "", stress_loss: r.research ? r.research.stress_loss : "" })), cols, name) }, "Download CSV") : null)),
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
-  app.append(sec("Intraday opportunities", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
+  put("intraday", sec("Intraday calls: equity, ranked best first", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
-  { const mp = marketPanel(); if (mp) app.append(mp); }
-  app.append(clientSection(allSw));
-  app.append(runnersSection());
-  app.append(moversSection());
-  app.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
+  put("market", marketPanel()); put("market", sectorPanel());
+  put("equity", clientSection(allSw));
+  put("intraday", runnersSection());
+  { const mv = moversSection(); const d = h("details", { class: "card" }, h("summary", { style: "cursor:pointer;font-weight:600" }, "Movers radar: every liquid stock moving 3%+ on volume (information only)")); d.append(mv); put("intraday", d); }
+  eqDetail.append(sec("Swing opportunities (long-only, delivery)", fs, sr, SCOLS, "swing.csv", table(sr, "s"),
     SWING ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + SWING.regime + " — " + SWING.regime_note) : null, skipped(SWING && SWING.skipped)));
-  app.append(sec("Positional opportunities (long-only, hold weeks to months)", fs, pr, SCOLS, "positional.csv", table(pr, "s"),
+  eqDetail.append(sec("Positional opportunities (long-only, hold weeks to months)", fs, pr, SCOLS, "positional.csv", table(pr, "s"),
     h("div", { class: "note", style: "margin:6px 0" }, "Recommended only when this setup's own back-test has PASSED and Nifty is in a clear up-trend. Exit: close below the 50-day average, the stop, or 60 trading days."), null));
-  if (wr.length) app.append(sec("WATCHLIST: swing and positional ideas whose back-test has not passed (paper trade only)", fs, wr, SCOLS, "watchlist.csv", table(wr, "s"),
+  if (wr.length) eqDetail.append(sec("WATCHLIST: swing and positional ideas whose back-test has not passed (paper trade only)", fs, wr, SCOLS, "watchlist.csv", table(wr, "s"),
     h("div", { class: "banner warn" }, "These stocks meet every positional rule, but the positional setup has not passed its back-test yet, so they are NOT recommendations."), null));
   const fi_ = bestFirst(FNO_I && FNO_I.recs ? FNO_I.recs : []), fs_ = bestFirst(FNO_S && FNO_S.recs ? FNO_S.recs : []);
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
-  app.append(h("div", { class: "banner info", style: "margin-top:18px" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
-  app.append(sec("F&O intraday opportunities", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
+  put("equity", eqDetail);
+  put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
+  put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
-  app.append(sec("F&O swing opportunities (long-only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "No F&O swing result yet" }, fsw, SCOLS, "fno_swing.csv", table(fsw, "s"),
+  put("fno", sec("F&O swing calls (long-only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "No F&O swing result yet" }, fsw, SCOLS, "fno_swing.csv", table(fsw, "s"),
     FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
-  if (fpo.length) app.append(sec("F&O positional opportunities", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
-  if (fwl.length) app.append(sec("F&O WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
-  app.append(journalSection());
-  app.append(backtestSection());
+  if (fpo.length) put("fno", sec("F&O positional calls", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
+  if (fwl.length) put("fno", sec("F&O WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
+  put("journal", journalSection());
+  put("market", backtestSection());
+  const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
+  const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length, journal: 0, market: 0 };
+  const labels = { intraday: "Intraday", equity: "Equity: swing and positional", fno: "F&O", journal: "Journal", market: "Market and proof" };
+  const valid = (x) => Object.prototype.hasOwnProperty.call(T, x);
+  if (!TAB || !valid(TAB)) { const hs = (location.hash || "").slice(1); TAB = valid(hs) ? hs : (ms.open ? "intraday" : "equity"); }
+  const bar = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap;margin:12px 0;position:sticky;top:0;z-index:5;background:var(--bg,#0b1020);padding:6px 0" },
+    Object.keys(T).map((k) => h("button", { class: "btn", style: (TAB === k ? "border-color:var(--green);color:var(--green);font-weight:700" : "") + ";font-size:15px;padding:8px 14px", onclick: () => { TAB = k; try { history.replaceState(null, "", "#" + k); } catch (e) {} render(); window.scrollTo(0, 0); } }, labels[k] + (counts[k] ? " (" + counts[k] + ")" : ""))),
+    M ? h("span", { class: "pill " + (M.sideways ? "amber" : M.regime === "UP" ? "green" : M.regime === "DOWN" ? "red" : "amber"), title: M.playbook }, "Market: " + (M.sideways ? "SIDEWAYS" : M.regime === "UP" ? "TREND UP" : M.regime === "DOWN" ? "TREND DOWN" : "MIXED") + (M.adx != null ? " · ADX " + fmt(M.adx, 0) : "")) : null);
+  app.firstChild.after(bar);
+  for (const el of T[TAB]) app.append(el);
   app.append(h("p", { class: "note", style: "margin-top:24px" }, "Click a row for its research card: risk checks, money at risk, back-test, what to verify and when NOT to buy. Paper trading and the Upstox-powered intraday charts live in the full app; this free edition only publishes the lists."));
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>

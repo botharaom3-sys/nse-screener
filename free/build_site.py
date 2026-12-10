@@ -25,6 +25,7 @@ from app.services import market, swing_screen               # noqa: E402
 import yahoo_intraday                                       # noqa: E402
 import fno as fno_list                                      # noqa: E402
 import runners as runners_mod                               # noqa: E402
+import sectors as sectors_mod                               # noqa: E402
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
@@ -230,6 +231,17 @@ def main(argv=None):
                 best_pick.mark(doc.get("recs", []), "swing", settings["swing"]["max_open_positions"])
                 write_if_newer(doc, os.path.join(data_dir, "swing.json"))
                 meta["swing_ran_at"] = (now + IST).isoformat(timespec="minutes")
+                try:                                          # sector rotation: its own file, and its own failure never touches the swing result
+                    def _closes(sym_):
+                        ser = sc.parse_chart(sc.yahoo_get(sc.index_chart_path(sym_, "1y", "1d")), sym_)
+                        return [b["c"] for b in swing.daily_bars(ser, now)]
+                    sec_doc = sectors_mod.build(_closes, log)
+                    sec_doc["as_of"] = (now + IST).isoformat(timespec="minutes")
+                    if sec_doc["loaded"]:
+                        write_json(sec_doc, os.path.join(data_dir, "sectors.json"))
+                    log("Sectors: %d of %d loaded" % (sec_doc["loaded"], sec_doc["total"]))
+                except Exception as e_:
+                    log("sector rotation failed: %s" % e_)
             else:
                 doc = yahoo_intraday.run_intraday(settings, now, args.pause, log, symbols)
                 if doc.get("status") == "ok":
