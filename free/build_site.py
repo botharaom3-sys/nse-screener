@@ -119,6 +119,7 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
             curve.append([str(t["exit_date"]), round(cum, 2)])
         step = max(1, len(curve) // 120)
         out["setups"][name] = {"label": swing.SETUP_LABEL[name], "stats": st, "verdict": v, "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
+    out["setups"] = dict(sorted(out["setups"].items(), key=lambda kv: kv[0] != "RANGE"))      # newest setup first, so it is visible in the short run summary
     out["notes"] = ["Long-only daily trades, costs (%.2f%% round trip) and slippage (%.2f%% a side) included." % (sw["cost_roundtrip_pct"], sw["slippage_pct_per_side"]),
                     "Uses today's list of NSE stocks, which flatters results (survivorship). Yahoo data is unofficial.",
                     "PASSED means: enough trades, positive in both halves of history, and an edge over matched control trades. It means 'did not fail', not 'will work'."]
