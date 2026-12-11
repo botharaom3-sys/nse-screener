@@ -10,6 +10,8 @@ from . import market, m5cache, paper
 
 sc, up = eb.sc, eb.up
 IST = datetime.timedelta(hours=5, minutes=30)
+INTRADAY_MAX_CHARGE_SHARE = 0.20   # skip an idea when charges would eat more than this share of the profit at the first target
+INTRADAY_MIN_NET_RR = 1.25         # ...or when, after charges, the first target pays less than this for each 1 risked (gross is 1.5)
 STALE_GRACE_MIN = 12          # the last complete candle may not be older than this when the screen runs
 
 
@@ -163,6 +165,19 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
         if not z or z["shares"] < 1:
             skipped.append({"symbol": s["symbol"], "reason": "one share already risks more than Rs %.0f, or costs more than the cash limit (stop %.2f from entry %.2f)" % (room_loss, s["risk_per_share"], s["entry"])})
             continue
+        d_ = s.get("d", 1)                                   # costs at the first target and at the stop, for the position actually sized
+        c_t = sc.estimate_charges(s["entry"], s["target1"], z["shares"], f["charges"]) if d_ == 1 else sc.estimate_charges(s["target1"], s["entry"], z["shares"], f["charges"])
+        c_s = sc.estimate_charges(s["entry"], s["stop"], z["shares"], f["charges"]) if d_ == 1 else sc.estimate_charges(s["stop"], s["entry"], z["shares"], f["charges"])
+        gross_t = abs(s["target1"] - s["entry"]) * z["shares"]
+        if gross_t <= 0 or c_t / gross_t > INTRADAY_MAX_CHARGE_SHARE:
+            skipped.append({"symbol": s["symbol"], "reason": "costs would take %.0f%% of the profit at the first target (limit %.0f%%): too small a position for the charges" % (100.0 * c_t / gross_t if gross_t > 0 else 100, 100 * INTRADAY_MAX_CHARGE_SHARE)})
+            continue
+        net_reward, net_risk = gross_t - c_t, abs(s["entry"] - s["stop"]) * z["shares"] + c_s
+        s["charges_t1"], s["charges_stop"], s["net_rr1"] = round(c_t, 2), round(c_s, 2), round(net_reward / net_risk, 2) if net_risk > 0 else None
+        if s["net_rr1"] is None or s["net_rr1"] < INTRADAY_MIN_NET_RR:
+            skipped.append({"symbol": s["symbol"], "reason": "after about Rs %.0f of charges the first target pays only %s for each 1 risked (needs %.2f): the stop is too tight for the costs" % (c_t, "n/a" if s["net_rr1"] is None else "%.2f" % s["net_rr1"], INTRADAY_MIN_NET_RR)})
+            continue
+        s["reasons"] = list(s["reasons"]) + ["After about Rs %.0f of charges, the first target pays %.2f for each 1 risked (before costs: %.2f)" % (c_t, s["net_rr1"] or 0, s["rr1"])]
         s.update(z, status="OK", atr_mult=cfg["atr_mult"], flat_by=cfg["flat_by"], classic_orb_confirmed=s["symbol"] in classic, signal_hhmm=s["signal_time"].strftime("%H:%M"),
                  signal_time=s["signal_time"].isoformat(timespec="minutes"), bar_start=s["bar_start"].isoformat(timespec="minutes"),
                  reason=" | ".join(s["reasons"]), confidence=s["score"], confidence_note="Rank score 0-100 built from the parts shown. It is NOT a probability of success.")
