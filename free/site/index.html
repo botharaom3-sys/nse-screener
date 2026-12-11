@@ -231,6 +231,11 @@ function clientSection(list) {
   sec_.append(h("div", { class: "note", style: "margin-top:6px" }, "Prices are last-close levels from free, delayed data. Confirm every level in your broker before quoting it to a client."));
   return sec_;
 }
+function dataBanner(doc) {
+  const d = doc && doc.data_source; if (!d) return null;
+  if (d.mode === "LIVE") return h("div", { class: "banner info" }, h("b", {}, "LIVE DATA: "), "Upstox real-time prices for " + d.quotes_live + " of " + d.quotes_total + " stocks, and live 5-minute candles for the shortlisted ones (" + d.candles_live + " read" + (d.candles_failed ? ", " + d.candles_failed + " fell back to delayed data and may be dropped" : "") + "). A call is as old as the last scan, so check the time on the page.");
+  return h("div", { class: "banner warn" }, h("b", {}, "DELAYED DATA, about 15 minutes late: "), (d.reason || "Prices are from Yahoo Finance."), " Entry prices may already have moved. Check your broker's live price before acting.");
+}
 function runnersSection() {
   const R = INTRA && INTRA.runners, rows = (R && R.rows) || [];
   const sec_ = h("section", { class: "card", style: "border-color:var(--amber, #e5a93b)" });
@@ -422,6 +427,7 @@ function render() {
   const sec = (title, fresh, recs, cols, name, tbl, extra, skips) => h("section", { class: "card" }, h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, title),
     h("div", { class: "row" }, h("span", { class: "pill " + fresh.cls }, fresh.text), recs.length ? h("button", { class: "btn", onclick: () => csv(recs.map((r) => ({ ...r, reason: (r.reasons || []).join(" | "), timeframe: r.timeframe, grade: r.research ? r.research.grade : "", stress_loss: r.research ? r.research.stress_loss : "" })), cols, name) }, "Download CSV") : null)),
     extra, recs.length ? tbl : h("div", { class: "muted", style: "padding:12px 0" }, "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
+  put("intraday", dataBanner(INTRA));
   put("intraday", sec("Intraday calls: equity, ranked best first", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
   put("market", marketPanel()); put("market", sectorPanel());
@@ -438,6 +444,7 @@ function render() {
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
   put("equity", eqDetail);
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
+  put("fno", dataBanner(FNO_I));
   put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
   put("fno", sec("F&O swing calls (long-only)", FNO_S ? freshSwing(FNO_S) : { cls: "old", text: "No F&O swing result yet" }, fsw, SCOLS, "fno_swing.csv", table(fsw, "s"),

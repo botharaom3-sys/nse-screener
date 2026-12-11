@@ -13,9 +13,11 @@ from app import engine_bridge as eb            # noqa: E402
 from app import intraday_plus as ip, settings_store as ss      # noqa: E402
 from app.services import intraday, market      # noqa: E402
 import runners as runners_mod                 # noqa: E402
+import upstox_data as upx                     # noqa: E402
 
 sc, run = eb.sc, eb.engine_run
 IST = datetime.timedelta(hours=5, minutes=30)
+LIVE_GRACE_MIN = 12           # with live Upstox candles, anything older than this is dropped
 YAHOO_GRACE_MIN = 35          # free Yahoo data for NSE can lag; anything older than this is dropped, not shown
 
 
@@ -85,9 +87,11 @@ def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable
     return out
 
 
-def rvol_same_time(series: Dict, now_utc):
+def rvol_same_time(series: Dict, now_utc, today_volume: float = None):
     """Volume traded so far today divided by the average volume traded by the SAME clock time on the earlier days in the series.
-    1.0 = normal, 5.0 = five times normal. None if there is no earlier day to compare with."""
+    1.0 = normal, 5.0 = five times normal. None if there is no earlier day to compare with.
+    today_volume: live cumulative volume from the quote feed. The earlier days are then measured up to the same moment, counting the
+    part of the current 5-minute slot that has passed, so a live figure is compared like for like."""
     t = now_utc + IST
     cutoff = t.replace(second=0, microsecond=0, tzinfo=None)
     try:
@@ -95,16 +99,25 @@ def rvol_same_time(series: Dict, now_utc):
     except Exception:
         return None
     today = [b for b in bars if b["start"].date() == t.date()]
-    if not today:
-        return None
-    last_end = (today[-1]["start"] + datetime.timedelta(minutes=ip.BAR_MIN)).time()
-    cur = sum(b["v"] for b in today)
-    prior = {}
+    if today_volume is None:
+        if not today:
+            return None
+        last_end = (today[-1]["start"] + datetime.timedelta(minutes=ip.BAR_MIN)).time()
+        cur, frac = sum(b["v"] for b in today), 0.0
+    else:
+        m = (t.hour * 60 + t.minute) // ip.BAR_MIN * ip.BAR_MIN
+        last_end = datetime.time(m // 60, m % 60)
+        cur, frac = float(today_volume), ((t.minute % ip.BAR_MIN) * 60 + t.second) / (ip.BAR_MIN * 60.0)
+    prior, slot = {}, {}
     for b in bars:
         d = b["start"].date()
-        if d < t.date() and b["start"].time() < last_end:
+        if d >= t.date():
+            continue
+        if b["start"].time() < last_end:
             prior[d] = prior.get(d, 0.0) + b["v"]
-    days = [v for v in prior.values() if v > 0]
+        elif frac > 0 and b["start"].time() == last_end:
+            slot[d] = b["v"]
+    days = [v + frac * slot.get(d, 0.0) for d, v in prior.items() if v > 0]
     if not days:
         return None
     return cur / (sum(days) / len(days))
@@ -180,6 +193,43 @@ def build_movers(quotes: Dict, rvol: Dict, names: Dict, f: Dict, doc: Dict, max_
     return rows[:n]
 
 
+def apply_live(quotes: Dict, live: Dict) -> int:
+    """Lay live price, volume and previous close over the delayed quotes. A stock whose live and delayed figures disagree wildly is left alone."""
+    n = 0
+    for sym, lv in live.items():
+        q = quotes.get(sym)
+        if not q or not lv.get("last"):
+            continue
+        pc_old, pc_new = q.get("prev_close"), lv.get("cp")
+        if pc_old and pc_new and not (0.75 <= pc_new / pc_old <= 1.33):
+            continue                                       # the two sources disagree about yesterday's close: trust neither
+        if q["last"] and not (0.7 <= lv["last"] / q["last"] <= 1.43):
+            continue                                       # more than a circuit-limit apart from a 15-minute-old print: a bad tick
+        q["last"] = lv["last"]
+        if pc_new:
+            q["prev_close"] = pc_new
+        if lv.get("volume"):
+            q["volume"] = max(lv["volume"], q.get("volume") or 0.0)
+        q["high"], q["low"] = max(q["high"], q["last"]), min(q["low"], q["last"])
+        q["live"] = True
+        n += 1
+    return n
+
+
+def apply_live_index(idx: Dict, live: Dict) -> None:
+    for name, row in list(idx.items()):
+        lv = live.get(name)
+        if not row or not lv or not lv.get("last"):
+            continue
+        pc = lv.get("cp") or row.get("prev_close")
+        if not pc:
+            continue
+        last = lv["last"]
+        hi, lo = max(row["high"], last), min(row["low"], last)
+        chg = (last / pc - 1) * 100
+        row.update(last=round(last, 2), prev_close=pc, high=hi, low=lo, change_pct=round(chg, 2), direction=market._direction(chg, last, row["open"], hi, lo))
+
+
 def index_row(yahoo_symbol: str, now_utc) -> Dict:
     try:
         ser = sc.parse_chart(sc.yahoo_get(sc.index_chart_path(yahoo_symbol, "1d", "5m")), yahoo_symbol)
@@ -215,8 +265,34 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
         raise sc.ScanError("Yahoo returned charts but none with candles for today (holiday, or data not started).")
     identity = {s: s for s in quotes}
     idx = {"NIFTY 50": index_row("^NSEI", now_utc), "BANK NIFTY": index_row("^NSEBANK", now_utc)}
+    tok, live_on, key_map = upx.token(), False, {}
+    ds = {"provider": "Yahoo Finance", "mode": "DELAYED", "reason": "No Upstox token is set, so prices are Yahoo's (about 15 minutes late).",
+          "quotes_live": 0, "quotes_total": len(quotes), "candles_live": 0, "candles_failed": 0}
+    if tok:
+        try:                                                  # live data: any failure here leaves the scan exactly as it was, on Yahoo
+            key_map = upx.load_instruments()
+            probe = "RELIANCE" if "RELIANCE" in key_map else next(iter(key_map))
+            age = upx.freshness_minutes(upx.fetch_candles_today(key_map[probe], tok), now_utc)
+            if age is None or age > LIVE_GRACE_MIN:
+                raise upx.UpstoxError("Upstox candles are %s old: the feed is not live right now" % ("missing" if age is None else "%.0f minutes" % age))
+            lv = upx.fetch_ltp({s_: key_map[s_] for s_ in quotes if s_ in key_map}, tok, log=log)
+            n_live = apply_live(quotes, lv)
+            if n_live < 0.5 * len(quotes):
+                raise upx.UpstoxError("Upstox quotes matched only %d of %d stocks" % (n_live, len(quotes)))
+            try:
+                apply_live_index(idx, upx.fetch_ltp({"NIFTY 50": "NSE_INDEX|Nifty 50", "BANK NIFTY": "NSE_INDEX|Nifty Bank"}, tok, pause=0, log=log))
+            except upx.UpstoxError as e:
+                log("index strip stays on Yahoo: %s" % e)
+            live_on = True
+            ds.update(provider="Upstox", mode="LIVE", reason="", quotes_live=n_live)
+            log("Upstox live: %d of %d stocks priced live" % (n_live, len(quotes)))
+        except upx.UpstoxError as e:
+            live_on, ds["reason"] = False, "%s. Showing Yahoo's delayed data instead." % str(e).rstrip(".")
+            for q_ in quotes.values():
+                q_.pop("live", None)
+            log("Upstox live data not used: %s" % e)
     br = market.breadth(quotes, identity, f)
-    rvol = {sym: rvol_same_time(stage1[sym], now_utc) for sym in quotes if sym in stage1}
+    rvol = {sym: rvol_same_time(stage1[sym], now_utc, quotes[sym]["volume"] if quotes[sym].get("live") else None) for sym in quotes if sym in stage1}
     for sym in quotes:
         quotes[sym]["rvol"] = rvol.get(sym)
     max_move = float(cfg.get("max_day_move_pct") or 99.0)
@@ -225,10 +301,20 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
 
     def load(sym):
         time.sleep(pause)
-        return sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "5d", "5m")), sym)
+        ser = sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "5d", "5m")), sym)
+        if live_on and sym in key_map:                        # history from Yahoo, today's candles live from Upstox
+            try:
+                ser = upx.merge_today(ser, upx.fetch_candles_today(key_map[sym], tok), now_utc)
+                ds["candles_live"] += 1
+            except upx.UpstoxError as e:
+                ds["candles_failed"] += 1
+                if ds["candles_failed"] <= 3:
+                    log("  live candles failed for %s: %s" % (sym, e))
+        return ser
 
-    doc = intraday.analyze(short, load, quotes, names, idx, br, now_utc, settings, base, {"universe": len(syms), "quotes": len(quotes)}, log, None, YAHOO_GRACE_MIN, base["limits"])
-    doc["source"] = "Yahoo Finance (free, delayed, unofficial)"
+    doc = intraday.analyze(short, load, quotes, names, idx, br, now_utc, settings, base, {"universe": len(syms), "quotes": len(quotes)}, log, None, LIVE_GRACE_MIN if live_on else YAHOO_GRACE_MIN, base["limits"])
+    doc["data_source"] = ds
+    doc["source"] = ("Upstox live quotes and candles (free read-only Analytics Token); history from Yahoo Finance" if live_on else "Yahoo Finance (free, delayed, unofficial)")
     if symbols is None:                                      # the market-wide movers radar (not for the F&O-only pass)
         try:
             doc["movers"] = build_movers(quotes, rvol, names, f, doc, max_move)
