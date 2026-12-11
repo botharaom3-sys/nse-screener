@@ -50,7 +50,7 @@ jobs:
           else
             echo "mode=intraday" >> "$GITHUB_OUTPUT"
           fi
-           - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
+      - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
         env:
           UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
       - name: Summarise the scan
