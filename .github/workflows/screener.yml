@@ -132,7 +132,13 @@ jobs:
                   msg = "no data source in the last intraday result (market closed or not run)"
           except Exception as e:
               msg = "could not read: %s" % type(e).__name__
-          print("msg=" + msg.replace("\n", " "))
+          try:
+              o = json.load(open("site/data/options.json"))
+              first = str(o.get("reason") or ((o.get("skipped") or [{}])[0].get("reason") or ""))[:90]
+              om = "options: %s, %d call(s), %d skipped%s" % (o.get("status"), len(o.get("calls", [])), len(o.get("skipped", [])), (" - " + first) if first else "")
+          except Exception:
+              om = "options: no result"
+          print("msg=" + (msg + " | " + om).replace("\n", " "))
           PY
       - name: "RESULT data: ${{ steps.src.outputs.msg }}"
         if: always()
