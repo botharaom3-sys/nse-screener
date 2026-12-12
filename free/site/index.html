@@ -190,11 +190,15 @@ function marketPanel() {
     M.breadth_read ? h("div", { class: "note", style: "margin-top:6px" }, "Breadth: " + M.breadth_read + " (" + (M.breadth_n || 0) + " liquid stocks counted).") : null,
     h("div", { class: "note" }, "Rule of thumb used here: ADX under 20-22 means a range, where buying support works and breakouts fail. ADX over 25 means a trend, where pullbacks and breakouts work and fading edges loses."));
 }
+function gapX(r) {
+  const rc = r.research || {}, st = rc.stress_loss != null ? rc.stress_loss : r.stress_loss, pl = rc.planned_loss != null ? rc.planned_loss : r.max_loss;
+  return st != null && pl != null && +pl > 0 && isFinite(+st) ? +st / +pl : null;          // unknown stays unknown: never treated as zero risk
+}
 function clientRate(r) {
   const n = (x, d) => (x === null || x === undefined || isNaN(x) ? d : +x);
   const band = (v, steps) => { for (const [lim, sc] of steps) if (v >= lim) return sc; return steps[steps.length - 1][1]; };
   const risk = n(r.risk_per_share, 0), roomR = r.next_resistance && risk > 0 ? (r.next_resistance - n(r.current_price, 0)) / risk : null;
-  const stressX = n(r.max_loss, 0) > 0 ? n(r.stress_loss, 0) / r.max_loss : null;
+  const stressX = gapX(r);
   const parts = [
     ["Trend and momentum", 25, n(r.confirm_score, 50), "daily trend, MACD, RSI, weekly chart"],
     ["Setup quality", 20, n(r.engine_score, 50), "the screener's own setup rank"],
@@ -211,6 +215,44 @@ function clientRate(r) {
   const rating = total >= 75 ? "A+" : total >= 65 ? "A" : total >= 55 ? "B" : total >= 45 ? "C" : "D";
   const call = unproven ? "PAPER-TRADE ONLY" : g === "C" ? "WEAK: PASS" : rating === "A+" || rating === "A" ? "CLIENT-READY" : rating === "B" ? "CLIENT-READY WITH CAVEATS" : "PASS";
   return { total, rating, call, parts, unproven, grade: g, roomR };
+}
+function mondayPlan(list) {
+  const rated = list.map((r) => ({ r, c: clientRate(r) })).sort((a, b) => b.c.total - a.c.total);
+  const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
+  sec_.append(h("h2", { style: "font-size:16px" }, "Monday plan: which ideas to take, and how to decide"));
+  sec_.append(h("div", { class: "banner warn" }, h("b", {}, "Scores are not probabilities, and 67 versus 65 is a tie. "), "A difference under 5 points means nothing, so the page uses gates, not rank. An idea is TAKE only if it clears every gate below. ",
+    h("b", {}, "PAPER ONLY"), " means its setup has not passed its back-test (no proven edge): trade it on paper, or at 25% size at most."));
+  sec_.append(h("details", { style: "margin:6px 0" }, h("summary", { class: "note", style: "cursor:pointer" }, "The gates, in plain words"), h("ol", { class: "note" },
+    h("li", {}, "Rating A or A+ (score 65 or more). B (55 to 64) can only be WAIT."), h("li", {}, "Research grade A or B. Grade C is a SKIP."), h("li", {}, "Reward:risk of at least 1:2 to the first target."),
+    h("li", {}, "At least 1.5 risk-units of room to the next resistance (nothing in the way)."), h("li", {}, "A 1-in-100 gap must not lose more than 2.5 times your planned loss."),
+    h("li", {}, "The setup has passed its back-test. If not, the call is PAPER ONLY whatever the score."), h("li", {}, "At most 2 new positions at once. Take the first two TAKE ideas, not all of them."))));
+  if (!rated.length) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "No swing, positional or watchlist idea in the last scan.")); return sec_; }
+  let taken = 0;
+  const body = rated.map((x, i) => {
+    const r = x.r, c = x.c, fails = [], rr = +r.reward_risk || 0, stressX = gapX(r);
+    if (c.total < 65) fails.push(c.total >= 55 ? "rating is B (needs A)" : "rating " + c.rating + " is too low");
+    if (c.grade === "C") fails.push("research grade C");
+    if (rr < 2) fails.push("reward:risk only 1:" + fmt(rr, 1));
+    if (c.roomR !== null && c.roomR < 1.5) fails.push("only " + fmt(c.roomR, 1) + "R of room before resistance");
+    if (stressX !== null && stressX > 2.5) fails.push("a gap could lose " + fmt(stressX, 1) + "x the planned loss");
+    const hard = fails.filter((f) => !f.startsWith("rating is B")).length > 0;
+    let dec = hard ? "SKIP" : (c.total < 65 ? "WAIT" : "TAKE");
+    if (dec === "TAKE" && taken >= 2) { dec = "WAIT"; fails.push("two better ideas already selected"); }
+    if (dec === "TAKE") taken += 1;
+    const paper = c.unproven && dec !== "SKIP";
+    const R = +r.entry_high - +r.stop, chase = +r.entry_high + 0.25 * R;
+    const tied = i > 0 && rated[i - 1].c.total - c.total < 5;
+    const col = paper ? "amber" : dec === "TAKE" ? "green" : dec === "WAIT" ? "amber" : "red";
+    return h("tr", {}, h("td", { "data-l": "Rank" }, h("b", { style: "font-size:16px" }, "#" + (i + 1)), tied ? h("div", { class: "note amber", title: "Within 5 points of the idea above: treat as a tie and use the tie-breakers" }, "tied") : null),
+      h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, r.symbol), h("div", { class: "note" }, c.rating + " · " + fmt(c.total, 0) + "/100 · grade " + (c.grade || "-"))),
+      h("td", { "data-l": "Decision" }, h("span", { class: "pill " + col }, h("b", {}, paper ? "PAPER ONLY" : dec)), paper ? h("div", { class: "note" }, "would be " + dec + " if proven") : null, fails.length ? h("ul", { class: "note" }, fails.map((f) => h("li", {}, f))) : h("div", { class: "note green" }, "clears every gate")),
+      h("td", { "data-l": "Monday rules" }, dec === "SKIP" ? h("span", { class: "muted" }, "none") : h("ul", { class: "note", style: "margin:0;padding-left:16px" },
+        h("li", {}, "Place nothing before 09:45."), h("li", {}, "Buy only between ₹" + fmt(r.entry_low) + " and ₹" + fmt(r.entry_high) + " (limit order)."),
+        h("li", {}, h("b", {}, "Skip if it opens above ₹" + fmt(chase)), " (that is chasing)."), h("li", {}, h("b", {}, "Skip if it opens below ₹" + fmt(r.stop)), " (already through the stop)."),
+        h("li", {}, "Stop ₹" + fmt(r.stop) + ", targets ₹" + fmt(r.target1) + " / ₹" + fmt(r.target2) + ". " + (r.shares || "?") + " shares, risk ₹" + fmt(r.max_loss, 0) + "."), h("li", {}, "Not filled by the close of day 3: cancel.")))); });
+  sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Stock", "Decision", "Monday rules"].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
+  sec_.append(h("div", { class: "note", style: "margin-top:6px" }, h("b", {}, "Tie-breakers when two ideas are within 5 points: "), "higher research grade, then higher reward:risk, then lower gap risk, then higher volume, then the one in a LEADING sector (Market tab)."));
+  return sec_;
 }
 function clientSection(list) {
   const rated = list.map((r) => ({ r, c: clientRate(r) })).sort((a, b) => b.c.total - a.c.total);
@@ -465,6 +507,7 @@ function render() {
   put("intraday", sec("Intraday calls: equity, ranked best first", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
     INTRA && INTRA.counts ? h("div", { class: "note", style: "margin:6px 0" }, INTRA.counts.universe + " stocks → " + INTRA.counts.shortlisted + " shortlisted → " + INTRA.counts.signals + " signals → " + INTRA.counts.recommended + " within your limits. Ideas expire after a few candles.") : h("div", { class: "note" }, META.intraday_note || "Intraday ideas appear while NSE is open."), skipped(INTRA && INTRA.skipped)));
   put("market", marketPanel()); put("market", sectorPanel());
+  put("equity", mondayPlan(allSw));
   put("equity", clientSection(allSw));
   put("intraday", runnersSection());
   { const mv = moversSection(); const d = h("details", { class: "card" }, h("summary", { style: "cursor:pointer;font-weight:600" }, "Movers radar: every liquid stock moving 3%+ on volume (information only)")); d.append(mv); put("intraday", d); }
