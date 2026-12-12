@@ -143,6 +143,48 @@ jobs:
       - name: "RESULT data: ${{ steps.src.outputs.msg }}"
         if: always()
         run: "true"
+      - name: Read the swing ideas
+        id: sw
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              recs = json.load(open("site/data/swing.json")).get("recs") or []
+          except Exception:
+              recs = []
+          g = lambda r, k: r.get(k) if r.get(k) is not None else ""
+          for i, r in enumerate(recs[:8], 1):
+              res = r.get("research") or {}
+              line = "|".join(str(x) for x in (r.get("symbol"), r.get("setup"), res.get("grade"), 1 if r.get("watchlist") else 0, g(r, "confirm_score"), g(r, "engine_score"), g(r, "rs"),
+                      g(r, "reward_risk"), g(r, "vol_ratio"), g(r, "next_resistance"), g(r, "current_price"), g(r, "risk_per_share"), g(r, "stress_loss"), g(r, "max_loss"),
+                      g(r, "entry_low"), g(r, "entry_high"), g(r, "stop"), g(r, "target1"), g(r, "target2"), g(r, "weekly"), g(r, "horizon"), g(r, "shares")))
+              print("i%d=%s" % (i, line))
+          PY
+      - name: "IDEA 1: ${{ steps.sw.outputs.i1 }}"
+        if: ${{ always() && steps.sw.outputs.i1 != '' }}
+        run: "true"
+      - name: "IDEA 2: ${{ steps.sw.outputs.i2 }}"
+        if: ${{ always() && steps.sw.outputs.i2 != '' }}
+        run: "true"
+      - name: "IDEA 3: ${{ steps.sw.outputs.i3 }}"
+        if: ${{ always() && steps.sw.outputs.i3 != '' }}
+        run: "true"
+      - name: "IDEA 4: ${{ steps.sw.outputs.i4 }}"
+        if: ${{ always() && steps.sw.outputs.i4 != '' }}
+        run: "true"
+      - name: "IDEA 5: ${{ steps.sw.outputs.i5 }}"
+        if: ${{ always() && steps.sw.outputs.i5 != '' }}
+        run: "true"
+      - name: "IDEA 6: ${{ steps.sw.outputs.i6 }}"
+        if: ${{ always() && steps.sw.outputs.i6 != '' }}
+        run: "true"
+      - name: "IDEA 7: ${{ steps.sw.outputs.i7 }}"
+        if: ${{ always() && steps.sw.outputs.i7 != '' }}
+        run: "true"
+      - name: "IDEA 8: ${{ steps.sw.outputs.i8 }}"
+        if: ${{ always() && steps.sw.outputs.i8 != '' }}
+        run: "true"
       - name: Decide whether to queue the next scan
         id: nxt
         if: always()
