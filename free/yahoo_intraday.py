@@ -53,7 +53,7 @@ def _has_volume(ser: Dict) -> bool:
     return bool(v) and any(x for x in v)
 
 
-def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable[[str], None], top_n: int = 150) -> Dict:
+def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable[[str], None], top_n: int = 150, live: Dict = None) -> Dict:
     """Yahoo's quick 'spark' pass can come back WITHOUT volume (which crashed the scan). If so, pick the stocks that moved most
     today from price alone, then read their full 5-minute charts (which do carry volume) and use those instead."""
     if any(_has_volume(s) for s in stage1.values()):
@@ -61,6 +61,15 @@ def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable
     f = settings["filters"]
     ranked = []
     for sym, ser in stage1.items():
+        if live:                                          # live Upstox prices and volume exist for the whole market: rank LIQUID movers only
+            lv = live.get(sym)
+            pc = (lv or {}).get("cp") or (ser.get("meta") or {}).get("previousClose") or (ser.get("meta") or {}).get("chartPreviousClose")
+            if not lv or not pc or lv["last"] < f["min_price"] or lv["last"] > f["max_price"]:
+                continue
+            if lv["last"] * (lv.get("volume") or 0.0) < f["min_value"] / 3.0:
+                continue                                  # too little money traded to enter and exit safely (same floor the shortlist uses)
+            ranked.append((abs(lv["last"] / pc - 1), sym))
+            continue
         closes = [c for c in (ser.get("c") or []) if c]
         pc = (ser.get("meta") or {}).get("previousClose") or (ser.get("meta") or {}).get("chartPreviousClose")
         if len(closes) < 3 or not pc:
@@ -72,7 +81,7 @@ def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable
         ranked.append((abs(last / pc - 1) + rng, sym))
     ranked.sort(reverse=True)
     picks = [s for _, s in ranked[:top_n]]
-    log("Yahoo quick pass had no volume; reading full charts for the %d most active stocks..." % len(picks))
+    log("Yahoo quick pass had no volume; reading full charts for the %d most active %s stocks..." % (len(picks), "liquid (ranked on live Upstox turnover)" if live else "(ranked on price move only)"))
     out = {}
     for sym in picks:
         try:
@@ -259,13 +268,22 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
     stage1, failed, total = sc.fetch_spark(syms, "1d", "5m", pause, log=log)
     if not stage1:
         raise sc.ScanError("Yahoo returned no charts (%d of %d requests failed). If today is an NSE holiday there are none; otherwise Yahoo may be blocking this server." % (failed, total))
-    stage1 = enrich_with_volume(stage1, settings, pause, log)
+    tok, key_map, live_pre = upx.token(), {}, None
+    if tok:
+        try:                                                  # whole-market live quotes: used to pick candidates on real turnover, then reused below
+            key_map = upx.load_instruments()
+            live_pre = upx.fetch_ltp({s_: key_map[s_] for s_ in stage1 if s_ in key_map}, tok, log=log)
+            log("Upstox: live quotes for %d of %d stocks" % (len(live_pre), len(stage1)))
+        except upx.UpstoxError as e:
+            live_pre = None
+            log("Upstox whole-market quotes not used: %s" % e)
+    stage1 = enrich_with_volume(stage1, settings, pause, log, live=live_pre)
     quotes = derive_quotes(stage1, now_utc)
     if not quotes:
         raise sc.ScanError("Yahoo returned charts but none with candles for today (holiday, or data not started).")
     identity = {s: s for s in quotes}
     idx = {"NIFTY 50": index_row("^NSEI", now_utc), "BANK NIFTY": index_row("^NSEBANK", now_utc)}
-    tok, live_on, key_map = upx.token(), False, {}
+    live_on = False
     ds = {"provider": "Yahoo Finance", "mode": "DELAYED", "reason": "No Upstox token is set, so prices are Yahoo's (about 15 minutes late).",
           "quotes_live": 0, "quotes_total": len(quotes), "candles_live": 0, "candles_failed": 0}
     if tok:
@@ -275,7 +293,7 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
             age = upx.freshness_minutes(upx.fetch_candles_today(key_map[probe], tok), now_utc)
             if age is None or age > LIVE_GRACE_MIN:
                 raise upx.UpstoxError("Upstox candles are %s old: the feed is not live right now" % ("missing" if age is None else "%.0f minutes" % age))
-            lv = upx.fetch_ltp({s_: key_map[s_] for s_ in quotes if s_ in key_map}, tok, log=log)
+            lv = {s_: live_pre[s_] for s_ in quotes if live_pre and s_ in live_pre} or upx.fetch_ltp({s_: key_map[s_] for s_ in quotes if s_ in key_map}, tok, log=log)
             n_live = apply_live(quotes, lv)
             if n_live < 0.5 * len(quotes):
                 raise upx.UpstoxError("Upstox quotes matched only %d of %d stocks" % (n_live, len(quotes)))
