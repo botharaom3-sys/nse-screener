@@ -17,6 +17,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write      # lets the last step queue the next intraday scan (see 'Queue the next intraday scan')
 
 concurrency:
   group: pages
@@ -26,6 +27,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    outputs:
+      chain: ${{ steps.nxt.outputs.chain }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -113,6 +116,42 @@ jobs:
       - name: "RESULT RSI2: ${{ steps.chk.outputs.bt_RSI2 }}"
         if: always()
         run: "true"
+      - name: Read the data source
+        id: src
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              ds = (json.load(open("site/data/intraday.json")).get("data_source") or {})
+              if ds.get("mode") == "LIVE":
+                  msg = "LIVE (Upstox) %s of %s stocks, %s live candles, %s fell back" % (ds.get("quotes_live"), ds.get("quotes_total"), ds.get("candles_live"), ds.get("candles_failed"))
+              elif ds:
+                  msg = "DELAYED (Yahoo): " + str(ds.get("reason") or "no reason given")[:110]
+              else:
+                  msg = "no data source in the last intraday result (market closed or not run)"
+          except Exception as e:
+              msg = "could not read: %s" % type(e).__name__
+          print("msg=" + msg.replace("\n", " "))
+          PY
+      - name: "RESULT data: ${{ steps.src.outputs.msg }}"
+        if: always()
+        run: "true"
+      - name: Decide whether to queue the next scan
+        id: nxt
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, datetime
+          now = datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
+          ok = now.weekday() < 5 and datetime.time(9, 10) <= now.time() <= datetime.time(15, 20)
+          try:
+              d = json.load(open("site/data/intraday.json"))
+              ok = ok and d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()
+          except Exception:
+              ok = False
+          print("chain=" + ("yes" if ok else "no"))
+          PY
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
@@ -126,3 +165,10 @@ jobs:
     steps:
       - id: d
         uses: actions/deploy-pages@v4
+      - name: Queue the next intraday scan
+        if: ${{ needs.build.outputs.chain == 'yes' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 90
+          gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=intraday
