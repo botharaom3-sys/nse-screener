@@ -26,6 +26,8 @@ import yahoo_intraday                                       # noqa: E402
 import fno as fno_list                                      # noqa: E402
 import runners as runners_mod                               # noqa: E402
 import sectors as sectors_mod                               # noqa: E402
+import options_calls as options_mod                         # noqa: E402
+import upstox_data as upx_                                  # noqa: E402
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
@@ -161,6 +163,41 @@ def fno_settings(settings):
     return s
 
 
+def build_options_doc(data_dir, now, log):
+    """Option BUY calls (CE/PE) from today's F&O stock ideas, using the live Upstox option chain. Never raises for data problems: the reason goes in the doc."""
+    stamp = (now + IST).isoformat(timespec="minutes")
+    base = {"calls": [], "skipped": [], "as_of": stamp, "note": "", "ideas_checked": 0}
+    tok = upx_.token()
+    if not tok:
+        return {**base, "status": "needs_token", "reason": "Option calls need the live Upstox feed. Add the UPSTOX_ANALYTICS_TOKEN secret (see the Market tab note)."}
+    def rd(name):
+        try:
+            with open(os.path.join(data_dir, name), encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+    today = (now + IST).date().isoformat()
+    docs, ideas_as_of = {}, None
+    for kind in ("intraday", "swing"):
+        d = rd("fno_%s.json" % kind)
+        if not d or d.get("status") != "ok":
+            continue
+        if kind == "intraday" and str(d.get("data_as_of") or "")[:10] != today:
+            continue                                          # yesterday's intraday ideas are dead
+        docs[kind] = d
+        ideas_as_of = max(ideas_as_of or "", str(d.get("data_as_of") or d.get("signal_date") or ""))
+    ideas = options_mod.collect_ideas(docs)
+    if not ideas:
+        return {**base, "status": "ok", "reason": "No F&O stock idea is active right now, so there is nothing to build an option call from.", "ideas_as_of": ideas_as_of}
+    try:
+        key_map = upx_.load_instruments()
+        doc = options_mod.build(ideas, key_map.get, upx_.get_json, tok, now, log=log)
+    except upx_.UpstoxError as e:
+        return {**base, "status": "unavailable", "reason": "%s. Option calls are paused until it works." % str(e).rstrip("."), "ideas_checked": len(ideas), "ideas_as_of": ideas_as_of}
+    doc["status"], doc["reason"], doc["ideas_as_of"] = "ok", "", ideas_as_of
+    return doc
+
+
 def run_fno_part(part, settings, now, pause, fno, evidence):
     """F&O stocks only, capital limits ignored, shown per lot. Never allowed to break the main scan."""
     fs, syms = fno_settings(settings), sorted(fno["symbols"])
@@ -278,6 +315,15 @@ def main(argv=None):
             meta["journal_updated_at"] = (now + IST).isoformat(timespec="minutes")
         except Exception as e:
             errors["journal"] = "journal update failed: %s: %s [at %s]" % (type(e).__name__, e, where(e))
+            log(traceback.format_exc())
+    if not symbols and any(p_ in parts for p_ in ("swing", "intraday")):
+        try:                                                  # option calls: its own file; data problems are reported inside it, not as a page-wide error
+            odoc = build_options_doc(data_dir, now, log)
+            write_json(odoc, os.path.join(data_dir, "options.json"))
+            errors.pop("options", None)
+            log("Option calls: %s (%d calls, %d skipped)%s" % (odoc.get("status"), len(odoc.get("calls", [])), len(odoc.get("skipped", [])), " - " + odoc["reason"] if odoc.get("reason") else ""))
+        except Exception as e:
+            errors["options"] = "option calls failed: %s: %s [at %s]" % (type(e).__name__, e, where(e))
             log(traceback.format_exc())
     meta["last_ok"] = not errors
     write_json(meta, meta_path)

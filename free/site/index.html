@@ -34,7 +34,7 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null;
+let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null, OPT = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -229,6 +229,40 @@ function clientSection(list) {
   });
   sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Stock", "Rating", "Call", "Trade", "Scorecard"].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
   sec_.append(h("div", { class: "note", style: "margin-top:6px" }, "Prices are last-close levels from free, delayed data. Confirm every level in your broker before quoting it to a client."));
+  return sec_;
+}
+function copyText(t, btn) {
+  const done = () => { const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => { btn.textContent = o; }, 1500); };
+  try { navigator.clipboard.writeText(t).then(done, () => { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e) {} a.remove(); }); } catch (e) { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e2) {} a.remove(); }
+}
+function optionSection() {
+  const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
+  const O = OPT, lk = (v) => fmt(v / 1e5, 1) + " lakh";
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "F&O option calls: BUY CE / PE, best first"), O && O.as_of ? h("span", { class: "pill" }, "built " + O.as_of.replace("T", " ") + (O.ideas_as_of ? " · ideas from " + String(O.ideas_as_of).slice(0, 16).replace("T", " ") : "")) : null));
+  if (!O) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "No option-call result yet. It is built with each scan once the live Upstox feed is on.")); return sec_; }
+  if (O.status === "needs_token" || O.status === "unavailable") { sec_.append(h("div", { class: "banner warn" }, h("b", {}, O.status === "needs_token" ? "Needs live data: " : "Paused: "), O.reason)); return sec_; }
+  sec_.append(h("div", { class: "banner warn" }, h("b", {}, "How to read these. "), "Each call comes from an F&O stock idea and the live option chain. It must clear: delta 0.35 to 0.60, probability of profit of at least 30%, a tight bid-ask, real open interest, a premium reward:risk of at least 1.5, and an OI picture that supports the direction (no heavy writer wall before the first target). Prices are estimates from delta, gamma and theta; confirm in your broker. You can lose the whole premium."));
+  const calls = O.calls || [];
+  if (!calls.length) sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, (O.reason || "No call passed every test in the last scan.") + " Standing aside is a position."));
+  for (const c of calls) {
+    const w = (x) => x ? x.strike + " (" + fmt(x.oi_lots, 0) + " lots)" : "n/a";
+    const pre = h("pre", { style: "margin:6px 0;padding:10px;border-radius:8px;background:var(--panel2);white-space:pre-wrap;font-size:14px" }, c.text);
+    const btn = h("button", { class: "btn", onclick: (e) => copyText(c.text, e.target) }, "Copy call");
+    sec_.append(h("div", { style: "border-top:1px solid var(--line,#243052);padding:10px 0" },
+      h("div", { class: "row spread" }, h("div", {}, h("b", { style: "font-size:18px" }, "#" + c.rank + "  " + c.symbol + " " + fmt(c.strike, 0) + " " + c.side), " ", h("span", { class: "pill " + (c.oi_score >= 65 ? "green" : "amber") }, "OI score " + c.oi_score), " ", h("span", { class: "note" }, "quality " + fmt(c.quality, 0) + " · " + c.dte + " days to expiry")), btn),
+      pre,
+      h("div", { class: "row", style: "gap:18px;flex-wrap:wrap" },
+        h("div", {}, h("div", { class: "note" }, "Premium stop"), h("b", { class: "red" }, "-" + fmt(c.premium_loss_pct, 0) + "%"), h("div", { class: "note" }, "₹" + fmt(c.loss_per_lot_at_sl, 0) + " per lot")),
+        h("div", {}, h("div", { class: "note" }, "Reward:risk (T1)"), h("b", {}, "1:" + fmt(c.rr, 2)), h("div", { class: "note" }, "+" + fmt(c.gain_t1_pct, 0) + "% to T1")),
+        h("div", {}, h("div", { class: "note" }, "Delta / POP"), h("b", {}, fmt(c.delta, 2) + " / " + (c.pop == null ? "n/a" : fmt(c.pop, 0) + "%")), h("div", { class: "note" }, "IV " + (c.iv == null ? "n/a" : fmt(c.iv, 0) + "%"))),
+        h("div", {}, h("div", { class: "note" }, "Breakeven at expiry"), h("b", {}, fmt(c.breakeven, 2)), h("div", { class: "note" }, fmt(c.breakeven_pct, 1) + "% from " + fmt(c.spot, 2))),
+        h("div", {}, h("div", { class: "note" }, "Liquidity"), h("b", {}, fmt(c.oi_lots, 0) + " lots OI"), h("div", { class: "note" }, "spread " + fmt(c.spread_pct, 1) + "%")),
+        h("div", {}, h("div", { class: "note" }, "OI picture"), h("b", {}, "PCR " + (c.pcr == null ? "n/a" : fmt(c.pcr, 2))), h("div", { class: "note" }, "call wall " + w(c.call_wall) + " · put wall " + w(c.put_wall)))),
+      h("ul", { class: "note", style: "margin-top:6px" }, (c.why || []).map((x) => h("li", {}, x))),
+      h("div", { class: "note" }, h("b", {}, "Exit by: "), c.exit_by + ". Underlying idea: " + (c.idea && c.idea.setup ? c.idea.setup : "") + (c.idea && c.idea.grade ? ", risk grade " + c.idea.grade : "") + ".")));
+  }
+  if (O.skipped && O.skipped.length) sec_.append(h("details", { style: "margin-top:8px" }, h("summary", { class: "note", style: "cursor:pointer" }, O.skipped.length + " idea(s) did not become a call: why"), h("ul", { class: "note" }, O.skipped.map((x) => h("li", {}, h("b", {}, x.symbol + ": "), x.reason)))));
+  sec_.append(h("div", { class: "note", style: "margin-top:6px" }, O.note || ""));
   return sec_;
 }
 function dataBanner(doc) {
@@ -444,6 +478,7 @@ function render() {
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
   put("equity", eqDetail);
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
+  put("fno", optionSection());
   put("fno", dataBanner(FNO_I));
   put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I) : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
@@ -454,7 +489,7 @@ function render() {
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
-  const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length, journal: 0, market: 0 };
+  const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length + (OPT && OPT.calls ? OPT.calls.length : 0), journal: 0, market: 0 };
   const labels = { intraday: "Intraday", equity: "Equity: swing and positional", fno: "F&O", journal: "Journal", market: "Market and proof" };
   const valid = (x) => Object.prototype.hasOwnProperty.call(T, x);
   if (!TAB || !valid(TAB)) { const hs = (location.hash || "").slice(1); TAB = valid(hs) ? hs : (ms.open ? "intraday" : "equity"); }
@@ -467,7 +502,7 @@ function render() {
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); OPT = await getJson("options.json"); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>
