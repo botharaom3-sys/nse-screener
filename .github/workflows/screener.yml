@@ -138,7 +138,20 @@ jobs:
               om = "options: %s, %d call(s), %d skipped%s" % (o.get("status"), len(o.get("calls", [])), len(o.get("skipped", [])), (" - " + first) if first else "")
           except Exception:
               om = "options: no result"
-          print("msg=" + (msg + " | " + om).replace("\n", " "))
+          qm = []
+          for fname, label in (("swing.json", "swing screen"), ("backtest.json", "back-test")):
+              try:
+                  q = json.load(open("site/data/" + fname)).get("data_quality")
+                  if q:
+                      qm.append("%s left out %d of %d" % (label, q.get("blocked", 0), q.get("checked", 0)))
+              except Exception:
+                  pass
+          try:
+              ig = json.load(open("site/data/journal.json")).get("integrity") or {}
+              qm.append("journal %s calls, %s altered" % (ig.get("trades"), ig.get("altered_count")))
+          except Exception:
+              qm.append("journal: no result")
+          print("msg=" + (msg + " | " + om + " | quality: " + "; ".join(qm)).replace("\n", " "))
           PY
       - name: "RESULT data: ${{ steps.src.outputs.msg }}"
         if: always()

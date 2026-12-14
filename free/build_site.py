@@ -102,6 +102,11 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
             bars_by[s_] = bars
         if k % 25 == 0:
             log("  %d of %d downloaded" % (k, len(top)))
+    dq_results = {s_: eb.dataquality.check_daily(b_) for s_, b_ in bars_by.items()}          # leave out stocks whose history cannot be trusted
+    dq_sum = eb.dataquality.summarize(dq_results)
+    bars_by = {s_: b_ for s_, b_ in bars_by.items() if dq_results[s_]["ok"]}
+    if dq_sum["blocked"]:
+        log("Back-test data quality: %d of %d stocks left out %s" % (dq_sum["blocked"], dq_sum["checked"], dq_sum["by_kind"]))
     if len(bars_by) < 20:
         raise sc.ScanError("only %d stocks have enough history (the relative-strength rank needs at least 20)" % len(bars_by))
     idx = run.fetch_index_bars(now, rng)
@@ -110,7 +115,7 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
     ctl = {}
     range_regime = swing.range_series(idx) if idx else None
     res = swing.backtest(bars_by, f, regime=regime, progress=log, controls=ctl, range_regime=range_regime)
-    out = {"as_of": (now + IST).strftime("%Y-%m-%d %H:%M"), "stocks": len(bars_by), "range": rng, "regime_filter_used": regime is not None, "setups": {}}
+    out = {"as_of": (now + IST).strftime("%Y-%m-%d %H:%M"), "stocks": len(bars_by), "range": rng, "regime_filter_used": regime is not None, "setups": {}, "data_quality": dq_sum}
     engine_doc = {"as_of": out["as_of"], "stocks": len(bars_by), "range": rng, "regime_filter_used": regime is not None, "setups": {}}
     for name, trades in res.items():
         st = swing.stats(trades, ctl.get(name))
@@ -124,7 +129,10 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
         out["setups"][name] = {"label": swing.SETUP_LABEL[name], "stats": st, "verdict": v, "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
     out["setups"] = dict(sorted(out["setups"].items(), key=lambda kv: kv[0] != "RANGE"))      # newest setup first, so it is visible in the short run summary
     out["notes"] = ["Long-only daily trades, costs (%.2f%% round trip) and slippage (%.2f%% a side) included." % (sw["cost_roundtrip_pct"], sw["slippage_pct_per_side"]),
-                    "Uses today's list of NSE stocks, which flatters results (survivorship). Yahoo data is unofficial.",
+                    "SURVIVORSHIP BIAS: it tests today's most liquid stocks only. Stocks that were delisted, merged or collapsed during these years are missing, so results are, if anything, too optimistic. A setup that fails here has failed on the easy version of the test.",
+                    "Stocks with an unadjusted split or bonus, a trading halt or missing volume in their history are left out (%d of %d checked), because those faults create fake gaps and fake trades." % (dq_sum["blocked"], dq_sum["checked"]),
+                    "Walk-forward: every calendar year is also scored separately (column 'By year'). A pass needs at least 60% of the judgeable years positive after costs, so one lucky year cannot carry a setup.",
+                    "Yahoo data is unofficial and daily candles only: this tests the swing setups, not the intraday strategies (those are scored forward, in the Journal).",
                     "PASSED means: enough trades, positive in both halves of history, and an edge over matched control trades. It means 'did not fail', not 'will work'."]
     return out, engine_doc
 

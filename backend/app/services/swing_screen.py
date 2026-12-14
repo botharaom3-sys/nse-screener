@@ -9,6 +9,7 @@ from .. import ta
 from . import market, swing_research
 
 sc, swing, up, run = eb.sc, eb.swing, eb.up, eb.engine_run
+dataquality = eb.dataquality
 IST = datetime.timedelta(hours=5, minutes=30)
 
 
@@ -125,8 +126,12 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
     picks, skipped = [], []
     sw_min_grade = settings["swing"]["min_grade"]
     progress("Checking %d liquid stocks against the four setups..." % len(bars_by))
+    dq_results = {}
     for s, bars in bars_by.items():
         if bars[-1]["d"] != newest:
+            continue
+        dq_results[s] = dataquality.check_daily(bars)        # a split, halt or missing-volume history is reported and left out, never guessed at
+        if not dq_results[s]["ok"]:
             continue
         i = len(bars) - 1
         ind = swing.indicators(bars)
@@ -226,7 +231,7 @@ def screen_loaded(bars_by, like, idx, info, now_utc, settings: Dict, names: Dict
         n_a = sum(1 for p in real if p["research"]["grade"] == "A")
         today = "%d idea(s) passed: %d grade A, %d grade B. Read each research card before acting." % (len(real), n_a, len(real) - n_a)
     return {"kind": "swing", "status": "ok", "today_verdict": today, "signal_date": newest.isoformat(), "data_as_of": newest.isoformat(), "computed_at": (now_utc + IST).isoformat(timespec="seconds"),
-            "regime": regime, "regime_note": note, "market": market, "recs": picks, "skipped": skipped[:60], "stale": stale,
+            "regime": regime, "regime_note": note, "market": market, "data_quality": dataquality.summarize(dq_results), "recs": picks, "skipped": skipped[:60], "stale": stale,
             "stale_note": ("The newest daily candle is %s but the latest completed session is %s. Run again; these ideas may be out of date." % (newest, expected)) if stale else "",
             "counts": dict(info, picks=len([p for p in picks if not p.get("watchlist")]), watchlist=len([p for p in picks if p.get("watchlist")]), skipped=len(skipped)), "message": "%d swing ideas (+%d on the watchlist) for the close of %s." % (len([p for p in picks if not p.get("watchlist")]), len([p for p in picks if p.get("watchlist")]), newest)}
 

@@ -13,6 +13,7 @@ Replay rules (fixed, conservative, written down so the results mean something):
 """
 import csv
 import datetime
+import hashlib
 import io
 import json
 import math
@@ -23,7 +24,7 @@ import urllib.request
 PATH = "journal.json"
 CSV = "journal.csv"
 MIN_TRADES = 30            # a result on fewer closed trades says almost nothing
-KEEP_DAYS = 400            # drop very old rows so the file stays small
+COMPACT_AFTER_DAYS = 400   # finished rows older than this lose their replay recipe ('sim'); the row and its result are NEVER deleted
 MAX_PENDING_DAYS = 12      # a swing idea that never triggered is closed as NO_ENTRY after this many calendar days beyond its valid window
 INTRADAY_DATA_DAYS = 4     # Yahoo keeps only about 5 days of 5-minute candles
 
@@ -47,7 +48,43 @@ def load(data_dir, log=lambda m: None):
                 return doc
         except Exception as e:
             log("journal: no saved copy found (%s); starting a new journal" % e)
-    return {"version": 1, "created": None, "trades": {}}
+    return {"version": 1, "created": None, "trades": {}, "fresh_start": True}
+
+
+# ------------------------------------------------------------------ integrity: an old call can never be changed or removed unnoticed
+FP_FIELDS = ("id", "kind", "symbol", "setup", "direction", "signal_date", "signal_time", "entry_planned", "stop", "target", "risk_ps", "qty")
+DONE = ("CLOSED", "NO_ENTRY", "NO_DATA", "EXPIRED")
+
+
+def fingerprint(t):
+    """A short hash of the fields that define the CALL (what was recommended, when, at which levels). Results are added later and are not part of it."""
+    return hashlib.sha256("|".join(str(t.get(k)) for k in FP_FIELDS).encode("utf-8")).hexdigest()[:16]
+
+
+def stamp_and_verify(j):
+    """Stamps every row that has no fingerprint yet, and checks every stamped row against its fingerprint.
+    Returns (ids altered after logging, number stamped now). Altered rows are flagged and excluded from the statistics."""
+    altered, stamped = [], 0
+    for tid, t in j["trades"].items():
+        fp = fingerprint(t)
+        if "fp" not in t:
+            t["fp"] = fp
+            stamped += 1
+        elif t["fp"] != fp:
+            t["altered"] = True
+            altered.append(tid)
+    return altered, stamped
+
+
+def compact_old(j, today_iso, days=COMPACT_AFTER_DAYS):
+    """Old FINISHED rows drop their replay recipe to keep the file small. Nothing is deleted, and the call's own fields are untouched."""
+    cut = (datetime.date.fromisoformat(today_iso) - datetime.timedelta(days=days)).isoformat()
+    n = 0
+    for t in j["trades"].values():
+        if t.get("status") in DONE and str(t.get("signal_date", "9")) < cut and "sim" in t:
+            del t["sim"]
+            n += 1
+    return n
 
 
 def _round(x, n=2):
@@ -99,8 +136,7 @@ def add_ideas(j, docs, now_iso):
                 if old.get("best_rank") is None and t.get("best_rank"):
                     old["best_rank"] = t["best_rank"]                 # a later scan may rank it
                 if fno_view is False and old.get("fno_only"):         # it is also in the normal list: it is an equity trade after all
-                    t.update({k: v for k, v in old.items() if k in ("status", "entry", "exit", "reason", "entry_date", "exit_date", "R", "R_net")})
-                    j["trades"][t["id"]] = t
+                    old.update(fno_only=False, group=t["group"], fno=t["fno"])     # only the classification changes; the original call and its levels stay exactly as logged
                 continue
             j["trades"][t["id"]] = t
             n += 1
@@ -243,7 +279,7 @@ GROUPS = [("intraday", "Intraday", lambda r: r["group"] == "intraday" and not r.
 
 
 def summary(j):
-    rows = list(j["trades"].values())
+    rows = [r for r in j["trades"].values() if not r.get("altered")]            # a call changed after logging is not evidence
     out = []
     for key, label, fn in GROUPS:
         sub = [r for r in rows if fn(r)]
@@ -262,6 +298,13 @@ def update(data_dir, now_utc, settings, f, sc, swing_mod, ip_mod, pause, log):
     now_ist = now_utc + datetime.timedelta(hours=5, minutes=30)
     now_iso = now_ist.isoformat(timespec="minutes")
     j["created"] = j.get("created") or now_iso
+    if j.pop("fresh_start", False):
+        j["restarts"] = list(j.get("restarts") or []) + [now_iso]                      # a new journal is always disclosed on the page
+        log("journal: STARTED A NEW JOURNAL (no saved copy was found). Earlier history, if any, is not in it.")
+    n_before = len(j["trades"])
+    altered, stamped = stamp_and_verify(j)                                              # check every old call against its fingerprint BEFORE anything is added
+    if altered:
+        log("journal: %d call(s) were ALTERED after logging and are excluded from the statistics: %s" % (len(altered), ", ".join(altered[:5])))
 
     def rd(name):
         try:
@@ -271,9 +314,8 @@ def update(data_dir, now_utc, settings, f, sc, swing_mod, ip_mod, pause, log):
     docs = {"swing": rd("swing.json"), "intraday": rd("intraday.json"), "fno_swing": rd("fno_swing.json"), "fno_intraday": rd("fno_intraday.json")}
     added = add_ideas(j, docs, now_iso)
 
-    cut = (now_ist.date() - datetime.timedelta(days=KEEP_DAYS)).isoformat()                  # forget very old rows
-    for k in [k for k, r in j["trades"].items() if r.get("signal_date", "9") < cut]:
-        del j["trades"][k]
+    stamp_and_verify(j)                                                                      # stamp the rows just added
+    compacted = compact_old(j, now_ist.date().isoformat())                                   # old finished rows are slimmed, never deleted
 
     resolved = fails = 0
     ch, slip = f["charges"], settings["risk"]["slippage_pct"]
@@ -316,6 +358,10 @@ def update(data_dir, now_utc, settings, f, sc, swing_mod, ip_mod, pause, log):
             fails += 1
             log("journal: could not update %s: %s" % (sym, e))
 
+    if len(j["trades"]) < n_before:
+        raise RuntimeError("journal lost trades (%d before, %d after): refusing to write it" % (n_before, len(j["trades"])))
+    j["integrity"] = {"checked_at": now_iso, "trades": len(j["trades"]), "altered_count": sum(1 for r in j["trades"].values() if r.get("altered")),
+                      "altered_ids": [k for k, r in j["trades"].items() if r.get("altered")][:20], "stamped_now": stamped, "compacted_now": compacted}
     j["updated"] = now_iso
     j["summary"] = summary(j)
     j["method"] = __doc__.strip().split("\n\n", 1)[1].strip()

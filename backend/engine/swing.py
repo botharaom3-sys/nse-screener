@@ -685,18 +685,41 @@ def stats(trades, controls=None):
             "exp_first_half": round(_mean(a), 3) if a else None, "exp_second_half": round(_mean(b), 3) if b else None,
             "avg_days": round(sum(t["days"] for t in trades) / n, 1), "worst_losing_streak": streak,
             "by_exit": {k: sum(1 for t in trades if t["reason"] == k) for k in ("target", "stop", "rule", "time")},
+            "by_year": _by_year(trades),
             "first_signal": ordered[0]["signal_date"], "last_signal": ordered[-1]["signal_date"]}
 
 
+def _by_year(trades):
+    """Walk-forward view: each calendar year is its own untouched test window. [{year, n, exp_R}] oldest first."""
+    ys = {}
+    for t in trades:
+        ys.setdefault(str(t["signal_date"])[:4], []).append(t["R_net"])
+    return [{"year": y, "n": len(v), "exp_R": round(sum(v) / len(v), 3)} for y, v in sorted(ys.items())]
+
+
+MIN_YEAR_TRADES = 10          # a year with fewer trades than this is too thin to judge
+MIN_YEARS_POSITIVE = 0.6      # of the years that can be judged, at least this share must be positive after costs
+
+
+def stable_across_years(st):
+    """True when the result is not carried by one lucky year. Needs at least 3 judgeable years; with fewer the test cannot fail it."""
+    ys = [y for y in (st.get("by_year") or []) if y["n"] >= MIN_YEAR_TRADES]
+    if len(ys) < 3:
+        return True
+    return sum(1 for y in ys if y["exp_R"] > 0) / len(ys) >= MIN_YEARS_POSITIVE
+
+
 def verdict(st, f):
-    """PASSED needs: a real sample; a positive result after costs in BOTH halves of the history; and a result that
+    """PASSED needs: a real sample; a positive result after costs in BOTH halves of the history; at least 60% of the judgeable calendar
+    years positive (walk-forward: no single lucky year); and a result that
     beats matched random-day trades in the same trend (edge t above the bar), so a rising market alone cannot pass it.
     It means 'did not fail these checks on past data', not 'will work'."""
     sw = f["swing"]
     if not st or st.get("n", 0) == 0:
         return "UNTESTED"
     if (st["n"] >= sw["min_trades_to_pass"] and st["exp_R"] > 0 and (st["exp_first_half"] or 0) > 0
-            and (st["exp_second_half"] or 0) > 0 and (st.get("edge_R") or 0) > 0 and (st.get("edge_t") or 0) >= sw["min_t_to_pass"]):
+            and (st["exp_second_half"] or 0) > 0 and (st.get("edge_R") or 0) > 0 and (st.get("edge_t") or 0) >= sw["min_t_to_pass"]
+            and stable_across_years(st)):
         return "PASSED"
     return "TOO FEW TRADES" if st["n"] < sw["min_trades_to_pass"] else "NOT PASSED"
 

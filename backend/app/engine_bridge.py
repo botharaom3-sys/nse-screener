@@ -15,6 +15,7 @@ if ENGINE_DIR not in sys.path:
 
 import scanner as sc          # noqa: E402
 import swing                  # noqa: E402
+import dataquality            # noqa: E402
 import upstox as up           # noqa: E402
 import journal as engine_journal   # noqa: E402
 import run as engine_run      # noqa: E402
