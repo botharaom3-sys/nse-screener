@@ -227,6 +227,43 @@ jobs:
       - name: "CALL 4: ${{ steps.oc.outputs.c4 }}"
         if: ${{ always() && steps.oc.outputs.c4 != '' }}
         run: "true"
+      - name: Look up a stock in the journal
+        id: jl
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              rows = list((json.load(open("site/data/journal.json")).get("trades") or {}).values())
+          except Exception:
+              rows = []
+          hit = [r for r in rows if "TVS" in str(r.get("symbol", "")).upper() or "TVS" in str(r.get("name", "")).upper()]
+          hit.sort(key=lambda r: str(r.get("logged_at") or r.get("signal_date")), reverse=True)
+          print("n=%d" % len(hit))
+          for i, r in enumerate(hit[:6], 1):
+              print("j%d=%s" % (i, "|".join(str(r.get(k, "")) for k in ("symbol", "kind", "setup", "direction", "signal_date", "signal_time", "logged_at", "status", "entry_planned", "stop", "target", "entry", "exit", "exit_date", "reason", "R_net", "note"))))
+          PY
+      - name: "JOURNAL lookup: ${{ steps.jl.outputs.n }} TVS row(s)"
+        if: always()
+        run: "true"
+      - name: "JROW 1: ${{ steps.jl.outputs.j1 }}"
+        if: ${{ always() && steps.jl.outputs.j1 != '' }}
+        run: "true"
+      - name: "JROW 2: ${{ steps.jl.outputs.j2 }}"
+        if: ${{ always() && steps.jl.outputs.j2 != '' }}
+        run: "true"
+      - name: "JROW 3: ${{ steps.jl.outputs.j3 }}"
+        if: ${{ always() && steps.jl.outputs.j3 != '' }}
+        run: "true"
+      - name: "JROW 4: ${{ steps.jl.outputs.j4 }}"
+        if: ${{ always() && steps.jl.outputs.j4 != '' }}
+        run: "true"
+      - name: "JROW 5: ${{ steps.jl.outputs.j5 }}"
+        if: ${{ always() && steps.jl.outputs.j5 != '' }}
+        run: "true"
+      - name: "JROW 6: ${{ steps.jl.outputs.j6 }}"
+        if: ${{ always() && steps.jl.outputs.j6 != '' }}
+        run: "true"
       - name: Decide whether to queue the next scan
         id: nxt
         if: always()
