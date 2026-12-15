@@ -1,0 +1,38 @@
+name: check-a-call
+
+# Replays today's real 5-minute candles against an intraday call to show what actually happened to it. Needs the UPSTOX_ANALYTICS_TOKEN secret.
+on:
+  workflow_dispatch:
+    inputs:
+      symbol: {description: "NSE symbol, for example TVSMOTOR", required: true}
+      side: {description: "BUY or SELL", default: "BUY"}
+      trigger: {description: "entry trigger price", required: true}
+      stop: {description: "stop-loss price", required: true}
+      target: {description: "first target price", required: true}
+      signal_time: {description: "start of the signal candle in IST, for example 2026-12-15T10:50", required: true}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Replay the candles
+        id: c
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+          SYMBOL: ${{ inputs.symbol }}
+          SIDE: ${{ inputs.side }}
+          TRIGGER: ${{ inputs.trigger }}
+          STOP: ${{ inputs.stop }}
+          TARGET: ${{ inputs.target }}
+          SIGNAL_TIME: ${{ inputs.signal_time }}
+        run: python free/call_check.py >> "$GITHUB_OUTPUT" || echo "msg=the check failed (see the run's logs)" >> "$GITHUB_OUTPUT"
+      - name: "RESULT: ${{ steps.c.outputs.msg }}"
+        run: "true"
