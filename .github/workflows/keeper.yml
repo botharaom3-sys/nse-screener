@@ -1,0 +1,48 @@
+name: keeper
+
+# Sleeps until the next market morning (09:12 IST) and then starts the intraday scan chain. GitHub's own scheduler has proved unreliable,
+# so the evening run (or a holiday run) starts this keeper instead. A single job can only run a few hours, so a long wait is split into hops.
+# Turn it off with a repository variable AUTO_REFRESH = off.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "When to start the intraday scan, as an ISO time in IST (for example 2026-12-16T09:12)"
+        required: true
+      hops:
+        description: "How many times this keeper has already re-started itself"
+        default: "0"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: keeper
+  cancel-in-progress: true        # a newer keeper replaces an older one, so there is never more than one
+
+jobs:
+  wait:
+    if: ${{ vars.AUTO_REFRESH != 'off' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Wait, then start the scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          HOPS: ${{ inputs.hops }}
+        run: |
+          set -e
+          target=$(TZ=Asia/Kolkata date -d "$TARGET" +%s)
+          now=$(date +%s)
+          remaining=$((target - now))
+          echo "target $TARGET IST, $remaining s away, hop $HOPS"
+          if [ "$remaining" -gt 19800 ]; then
+            if [ "$HOPS" -ge 14 ]; then echo "too many hops: stopping"; exit 1; fi
+            sleep 19500
+            gh workflow run keeper.yml --repo "$GITHUB_REPOSITORY" --ref main -f target="$TARGET" -f hops=$((HOPS + 1))
+          else
+            if [ "$remaining" -gt 0 ]; then sleep "$remaining"; fi
+            gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=intraday
+          fi

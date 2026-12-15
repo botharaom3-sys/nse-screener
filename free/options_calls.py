@@ -27,6 +27,40 @@ CFG = {
 MONTHS = ("JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER")
 
 
+# ---------------------------------------------------------------- pricing (exact re-pricing, not a delta-gamma approximation)
+RISK_FREE = 0.065
+
+
+def _ncdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def bs_price(spot: float, strike: float, t_years: float, iv: float, side: str, r: float = RISK_FREE) -> float:
+    """Black-Scholes value of a European call ('CE') or put ('PE'). At or past expiry it is the intrinsic value."""
+    if t_years <= 0 or iv <= 0:
+        return max(spot - strike, 0.0) if side == "CE" else max(strike - spot, 0.0)
+    d1 = (math.log(spot / strike) + (r + iv * iv / 2.0) * t_years) / (iv * math.sqrt(t_years))
+    d2 = d1 - iv * math.sqrt(t_years)
+    disc = strike * math.exp(-r * t_years)
+    return spot * _ncdf(d1) - disc * _ncdf(d2) if side == "CE" else disc * _ncdf(-d2) - spot * _ncdf(-d1)
+
+
+def implied_vol(price: float, spot: float, strike: float, t_years: float, side: str, r: float = RISK_FREE) -> Optional[float]:
+    """The volatility that makes Black-Scholes equal the market price (bisection). None when no sensible volatility fits."""
+    if price <= 0 or spot <= 0 or strike <= 0 or t_years <= 0:
+        return None
+    lo, hi = 0.02, 4.0
+    if not (bs_price(spot, strike, t_years, lo, side, r) - 1e-9 <= price <= bs_price(spot, strike, t_years, hi, side, r)):
+        return None
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        if bs_price(spot, strike, t_years, mid, side, r) < price:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0
+
+
 # ---------------------------------------------------------------- parsing
 def _num(x, default=None):
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else default
@@ -224,17 +258,24 @@ def plan_call(idea: Dict, chain: Dict, lot: int, tick: float, expiry: datetime.d
             why_not.append("%g: probability of profit %.0f%% is below %.0f%%" % (strike, lg["pop"], cfg["min_pop"])); continue
         d, g, th = abs(lg["delta"]), max(lg["gamma"] or 0.0, 0.0), abs(lg["theta"] or 0.0)
         swing = idea["horizon"] != "intraday"
-        t_days, s_days = (3.0, 2.0) if swing else (0.3, 0.2)
+        t_days, s_days = (3.0, 2.0) if swing else (0.3, 0.2)         # how long the trade is expected to take to reach a target / the stop
         premium = ask                                                # you pay the ask
-        loss = lambda m, days: d * m - 0.5 * g * m * m + th * days    # premium lost when the stock moves m against you
-        gain = lambda m, days: d * m + 0.5 * g * m * m - th * days    # premium gained when it moves m for you
-        sl_raw = premium - loss(r_u, s_days)
+        t_exp = max((expiry - today).days, 1) / 365.0
+        iv_m = implied_vol(mid, spot, strike, t_exp, side)           # the volatility that reproduces today's market price
+        if iv_m is None:
+            why_not.append("%g: the market price cannot be reproduced by the pricing model" % strike); continue
+        base = bs_price(spot, strike, t_exp, iv_m, side)
+
+        def after(move, days):                                       # change in the option's value if the stock moves `move` (+ = in your favour) after `days`
+            return bs_price(spot + sgn * move, strike, max(t_exp - days / 365.0, 1.0 / 365.0 / 24.0), iv_m, side) - base
+        sl_raw = premium + after(-r_u, s_days)                       # volatility is assumed unchanged: a deliberately plain assumption
         floor_sl = premium * (1 - cfg["max_premium_loss_pct"] / 100.0)
         sl = _ceil(max(sl_raw, floor_sl), tick)
         capped = sl_raw < floor_sl
         if sl <= 0 or sl >= premium:
             why_not.append("%g: cannot place a sensible stop" % strike); continue
-        p1, p2 = _floor(premium + gain(m1, t_days), tick), _floor(premium + gain(m2, t_days), tick)
+        p1, p2 = _floor(premium + after(m1, t_days), tick), _floor(premium + after(m2, t_days), tick)
+        p2 = max(p1, p2)
         gain_pct = (p1 / premium - 1) * 100
         if gain_pct < cfg["min_target_gain_pct"]:
             why_not.append("%g: first target adds only %.0f%% to the premium" % (strike, gain_pct)); continue
@@ -254,7 +295,8 @@ def plan_call(idea: Dict, chain: Dict, lot: int, tick: float, expiry: datetime.d
             series, idea["symbol"], strike, side, e_txt, p1, p2, sl, lot, format(round(lot * ask), ",d"), ask)
         call = {"symbol": idea["symbol"], "side": side, "strike": strike, "expiry": expiry.isoformat(), "series": series, "dte": (expiry - today).days, "lot": lot,
                 "entry_low": round(low, 2), "entry_high": round(ask, 2), "sl": sl, "t1": p1, "t2": p2, "rr": round(rr, 2), "premium_loss_pct": round((1 - sl / premium) * 100, 0),
-                "sl_capped": capped, "gain_t1_pct": round(gain_pct, 0), "delta": round(d, 2), "theta": round(-th, 2), "iv": lg["iv"], "pop": lg["pop"], "oi": lg["oi"],
+                "sl_capped": capped, "gain_t1_pct": round(gain_pct, 0), "gain_t2_pct": round((p2 / premium - 1) * 100, 0), "delta": round(d, 2), "theta": round(-th, 2), "iv": lg["iv"], "iv_model": round(iv_m * 100, 1),
+                "t1_stock_level": round(spot + sgn * m1, 2), "t1_move_pct": round(m1 / spot * 100, 1), "t2_stock_level": round(spot + sgn * m2, 2), "t2_move_pct": round(m2 / spot * 100, 1), "pop": lg["pop"], "oi": lg["oi"],
                 "oi_lots": round(lg["oi"] / lot), "volume_lots": round(lg["volume"] / lot), "spread_pct": round(spread, 1), "breakeven": round(be, 2),
                 "breakeven_pct": round(sgn * (be - spot) / spot * 100, 1), "spot": round(spot, 2), "investment": round(lot * ask), "loss_per_lot_at_sl": round(lot * (premium - sl)),
                 "oi_score": score, "oi_notes": notes, "buildup": buildup(lg)[0], "pcr": view["pcr"],
@@ -266,7 +308,11 @@ def plan_call(idea: Dict, chain: Dict, lot: int, tick: float, expiry: datetime.d
         call["why"] = ["Stock idea: %s %s (%s). Stop %g, targets %g / %g, price now %g" % (idea["direction"], idea["symbol"], idea.get("setup") or idea["horizon"], stop, t1, t2, spot),
                        "Strike %g %s, expiry %s (%d days): delta %.2f, probability of profit %s, IV %s" % (strike, side, expiry.strftime("%d %b"), (expiry - today).days, d,
                                                                                                           "n/a" if lg["pop"] is None else "%.0f%%" % lg["pop"], "n/a" if lg["iv"] is None else "%.0f%%" % lg["iv"]),
-                       "Liquidity: spread %.1f%%, open interest %d lots, volume today %d lots" % (spread, round(lg["oi"] / lot), round(lg["volume"] / lot))] + notes
+                       "Needs the stock to %s to %g (%.1f%%) for target 1 and to %g (%.1f%%) for target 2. Target 2 is the stretch: %s." % (
+                           "rise" if side == "CE" else "fall", spot + sgn * m1, m1 / spot * 100, spot + sgn * m2, m2 / spot * 100,
+                           "a move that size inside %d days is uncommon" % max(1, round(t_days)) if m2 / spot * 100 > 8 else "within normal swing range"),
+                       "Liquidity: spread %.1f%%, open interest %d lots, volume today %d lots" % (spread, round(lg["oi"] / lot), round(lg["volume"] / lot)),
+                       "Premiums are re-priced with Black-Scholes at the volatility implied by today's price (%.0f%%), assuming it does not change and %.0f day(s) pass." % (iv_m * 100, t_days)] + notes
         if capped:
             call["why"].append("The stock's own stop would cost more than %.0f%% of the premium, so the premium stop is capped at %.2f: exit on the premium even if the stock has not hit its stop" % (cfg["max_premium_loss_pct"], sl))
         return call, ""

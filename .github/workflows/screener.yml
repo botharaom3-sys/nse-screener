@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 120
     outputs:
       chain: ${{ steps.nxt.outputs.chain }}
+      after: ${{ steps.nxt.outputs.after }}
+      keeper: ${{ steps.nxt.outputs.keeper }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -198,20 +200,61 @@ jobs:
       - name: "IDEA 8: ${{ steps.sw.outputs.i8 }}"
         if: ${{ always() && steps.sw.outputs.i8 != '' }}
         run: "true"
-      - name: Decide whether to queue the next scan
-        id: nxt
+      - name: Read the option calls
+        id: oc
         if: always()
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, datetime
+          import json
+          try:
+              calls = json.load(open("site/data/options.json")).get("calls") or []
+          except Exception:
+              calls = []
+          for i, c in enumerate(calls[:4], 1):
+              print("c%d=%s" % (i, "%s %g %s %s | ask %.2f SL %.2f T1 %.2f (+%d%%, stock %+.1f%% to %g) T2 %.2f (+%d%%, stock %+.1f%% to %g) | spot %g | %dd | delta %.2f IV %s/%s POP %s | OI score %d PCR %s" % (
+                  c["symbol"], c["strike"], c["side"], c["expiry"], c["entry_high"], c["sl"], c["t1"], c.get("gain_t1_pct", 0), c.get("t1_move_pct", 0), c.get("t1_stock_level", 0),
+                  c["t2"], c.get("gain_t2_pct", 0), c.get("t2_move_pct", 0), c.get("t2_stock_level", 0), c["spot"], c["dte"], c["delta"], c.get("iv"), c.get("iv_model"), c.get("pop"), c["oi_score"], c.get("pcr"))))
+          PY
+      - name: "CALL 1: ${{ steps.oc.outputs.c1 }}"
+        if: ${{ always() && steps.oc.outputs.c1 != '' }}
+        run: "true"
+      - name: "CALL 2: ${{ steps.oc.outputs.c2 }}"
+        if: ${{ always() && steps.oc.outputs.c2 != '' }}
+        run: "true"
+      - name: "CALL 3: ${{ steps.oc.outputs.c3 }}"
+        if: ${{ always() && steps.oc.outputs.c3 != '' }}
+        run: "true"
+      - name: "CALL 4: ${{ steps.oc.outputs.c4 }}"
+        if: ${{ always() && steps.oc.outputs.c4 != '' }}
+        run: "true"
+      - name: Decide whether to queue the next scan
+        id: nxt
+        if: always()
+        env:
+          MODE: ${{ steps.m.outputs.mode }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, datetime, os
           now = datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
-          ok = now.weekday() < 5 and datetime.time(9, 10) <= now.time() <= datetime.time(15, 20)
+          weekday = now.weekday() < 5
           try:
               d = json.load(open("site/data/intraday.json"))
-              ok = ok and d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()
+              today_ok = d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()
           except Exception:
-              ok = False
+              today_ok = False
+          ok = weekday and datetime.time(9, 10) <= now.time() <= datetime.time(15, 20) and today_ok
+          after = weekday and datetime.time(15, 20) < now.time() < datetime.time(16, 25) and today_ok        # the market was open today and the chain is ending: the daily scan comes next
           print("chain=" + ("yes" if ok else "no"))
+          print("after=" + ("yes" if after else "no"))
+          keeper = ""
+          if not ok and not after and os.environ.get("MODE") in ("intraday", "swing", "both"):
+              t = now.replace(hour=9, minute=12, second=0, microsecond=0)         # the next market morning: today if it has not happened yet, else the next weekday
+              if now >= t or now.weekday() >= 5:
+                  t += datetime.timedelta(days=1)
+              while t.weekday() >= 5:
+                  t += datetime.timedelta(days=1)
+              keeper = t.strftime("%Y-%m-%dT%H:%M")
+          print("keeper=" + keeper)
           PY
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -233,3 +276,17 @@ jobs:
         run: |
           sleep 90
           gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=intraday
+      - name: Queue the next market morning
+        if: ${{ needs.build.outputs.keeper != '' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEPER_AT: ${{ needs.build.outputs.keeper }}
+        run: gh workflow run keeper.yml --repo "$GITHUB_REPOSITORY" --ref main -f target="$KEEPER_AT" -f hops=0
+      - name: Queue the after-close swing scan
+        if: ${{ needs.build.outputs.after == 'yes' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date +%s); target=$(TZ=Asia/Kolkata date -d "today 16:32" +%s); wait=$((target - now))
+          if [ "$wait" -gt 0 ] && [ "$wait" -lt 5400 ]; then echo "waiting $wait s for 16:32 IST"; sleep "$wait"; fi
+          gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=swing
