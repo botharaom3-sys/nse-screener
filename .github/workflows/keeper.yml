@@ -1,13 +1,13 @@
 name: keeper
 
-# Sleeps until the next market morning (09:12 IST) and then starts the intraday scan chain. GitHub's own scheduler has proved unreliable,
+# Sleeps until the next market morning (09:16 IST, just after the open) and then starts the intraday scan chain. GitHub's own scheduler has proved unreliable,
 # so the evening run (or a holiday run) starts this keeper instead. A single job can only run a few hours, so a long wait is split into hops.
 # Turn it off with a repository variable AUTO_REFRESH = off.
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: "When to start the intraday scan, as an ISO time in IST (for example 2026-12-16T09:12)"
+        description: "When to start the intraday scan, as an ISO time in IST (for example 2026-12-16T09:16)"
         required: true
       hops:
         description: "How many times this keeper has already re-started itself"

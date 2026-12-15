@@ -276,7 +276,7 @@ jobs:
           weekday = now.weekday() < 5
           try:
               d = json.load(open("site/data/intraday.json"))
-              today_ok = d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()
+              today_ok = (d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()) or d.get("status") == "waiting"      # "waiting" = NSE is open and the opening range is still forming
           except Exception:
               today_ok = False
           ok = weekday and datetime.time(9, 10) <= now.time() <= datetime.time(15, 20) and today_ok
@@ -285,7 +285,7 @@ jobs:
           print("after=" + ("yes" if after else "no"))
           keeper = ""
           if not ok and not after and os.environ.get("MODE") in ("intraday", "swing", "both"):
-              t = now.replace(hour=9, minute=12, second=0, microsecond=0)         # the next market morning: today if it has not happened yet, else the next weekday
+              t = now.replace(hour=9, minute=16, second=0, microsecond=0)         # the next market morning: today if it has not happened yet, else the next weekday
               if now >= t or now.weekday() >= 5:
                   t += datetime.timedelta(days=1)
               while t.weekday() >= 5:
