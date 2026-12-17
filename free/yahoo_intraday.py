@@ -1,4 +1,5 @@
 """Intraday ideas from FREE Yahoo Finance data (delayed, unofficial). Same signal engine as the Upstox app, different data source."""
+import copy
 import datetime
 import math
 import os
@@ -19,6 +20,72 @@ sc, run = eb.sc, eb.engine_run
 IST = datetime.timedelta(hours=5, minutes=30)
 LIVE_GRACE_MIN = 12           # with live Upstox candles, anything older than this is dropped
 YAHOO_GRACE_MIN = 35          # free Yahoo data for NSE can lag; anything older than this is dropped, not shown
+
+# ---- SPEED: one build runs this module twice (the equity scan, then the F&O view). Everything the first pass downloads is kept here and
+# reused by the second pass, so the same chart is never downloaded twice. The cache belongs to ONE build: it is dropped as soon as the
+# build's clock (now_utc) is different, and a failed download is never cached (so it is simply tried again). Nothing else about the scan changes.
+_CACHE = {"stamp": None}
+
+
+def _cache_for(now_utc) -> Dict:
+    if _CACHE.get("stamp") != now_utc:
+        _CACHE.clear()
+        _CACHE.update(stamp=now_utc, spark={}, series={}, today={}, live={}, key_map=None, idx_raw=None, hits=0)
+    return _CACHE
+
+
+def _spark(syms: List[str], pause: float, log: Callable[[str], None], cache: Dict):
+    """sc.fetch_spark, but only for stocks not already downloaded earlier in this build. -> (stage1, failed, total) like fetch_spark."""
+    have = {s: copy.deepcopy(cache["spark"][s]) for s in syms if s in cache["spark"]}
+    missing = [s for s in syms if s not in cache["spark"]]
+    failed = total = 0
+    if missing:
+        got, failed, total = sc.fetch_spark(missing, "1d", "5m", pause, log=log)
+        cache["spark"].update(copy.deepcopy(got))
+        have.update(got)
+    if len(missing) < len(syms):
+        cache["hits"] += len(syms) - len(missing)
+        log("Reused the quick-pass data already downloaded in this build for %d stocks (downloaded %d new)." % (len(syms) - len(missing), len(missing)))
+    return have, failed, total
+
+
+def _chart_5d(sym: str, pause: float, cache: Dict = None):
+    """Yahoo 5-day 5-minute chart of one stock; a second request for the same stock in the same build is answered from memory."""
+    if cache is not None and sym in cache["series"]:
+        cache["hits"] += 1
+        return copy.deepcopy(cache["series"][sym])
+    time.sleep(pause)
+    ser = sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "5d", "5m")), sym)
+    if cache is not None:
+        cache["series"][sym] = copy.deepcopy(ser)
+    return ser
+
+
+def _key_map(cache: Dict) -> Dict:
+    if cache["key_map"] is None:
+        cache["key_map"] = upx.load_instruments()
+    return cache["key_map"]
+
+
+def _live_quotes(wanted: Dict, tok, log: Callable[[str], None], cache: Dict) -> Dict:
+    """upx.fetch_ltp, but only for stocks whose live quote was not already read earlier in this build."""
+    have = {s: cache["live"][s] for s in wanted if s in cache["live"]}
+    missing = {s: k for s, k in wanted.items() if s not in cache["live"]}
+    if missing:
+        got = upx.fetch_ltp(missing, tok, log=log)
+        cache["live"].update(got)
+        have.update(got)
+    return have
+
+
+def _today_candles(key: str, sym: str, tok, cache: Dict):
+    """Today's live Upstox candles for one stock, read once per build."""
+    if sym in cache["today"]:
+        cache["hits"] += 1
+        return copy.deepcopy(cache["today"][sym])
+    c = upx.fetch_candles_today(key, tok)
+    cache["today"][sym] = copy.deepcopy(c)
+    return c
 
 
 def free_limits(settings: Dict) -> Dict:
@@ -53,7 +120,7 @@ def _has_volume(ser: Dict) -> bool:
     return bool(v) and any(x for x in v)
 
 
-def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable[[str], None], top_n: int = 150, live: Dict = None) -> Dict:
+def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable[[str], None], top_n: int = 150, live: Dict = None, cache: Dict = None) -> Dict:
     """Yahoo's quick 'spark' pass can come back WITHOUT volume (which crashed the scan). If so, pick the stocks that moved most
     today from price alone, then read their full 5-minute charts (which do carry volume) and use those instead."""
     if any(_has_volume(s) for s in stage1.values()):
@@ -85,8 +152,7 @@ def enrich_with_volume(stage1: Dict, settings: Dict, pause: float, log: Callable
     out = {}
     for sym in picks:
         try:
-            time.sleep(pause)
-            ser = sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "5d", "5m")), sym)      # 5 days: today plus earlier days to compare volume at the same time
+            ser = _chart_5d(sym, pause, cache)             # 5 days: today plus earlier days to compare volume at the same time
             if _has_volume(ser):
                 out[sym] = ser
         except Exception as e:                      # one bad stock must never stop the scan
@@ -262,38 +328,41 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
     early = intraday.gate(base, now_utc, cfg)
     if early:
         return early
+    cache = _cache_for(now_utc)
     syms = symbols or [s for s, _ in sc.load_universe(run.UNIVERSE)]
     names = dict(sc.load_universe(run.UNIVERSE))
     log("Intraday: quick pass over %d stocks (about %d requests)..." % (len(syms), -(-len(syms) // sc.BATCH)))
-    stage1, failed, total = sc.fetch_spark(syms, "1d", "5m", pause, log=log)
+    stage1, failed, total = _spark(syms, pause, log, cache)
     if not stage1:
         raise sc.ScanError("Yahoo returned no charts (%d of %d requests failed). If today is an NSE holiday there are none; otherwise Yahoo may be blocking this server." % (failed, total))
     tok, key_map, live_pre = upx.token(), {}, None
     if tok:
         try:                                                  # whole-market live quotes: used to pick candidates on real turnover, then reused below
-            key_map = upx.load_instruments()
-            live_pre = upx.fetch_ltp({s_: key_map[s_] for s_ in stage1 if s_ in key_map}, tok, log=log)
+            key_map = _key_map(cache)
+            live_pre = _live_quotes({s_: key_map[s_] for s_ in stage1 if s_ in key_map}, tok, log, cache)
             log("Upstox: live quotes for %d of %d stocks" % (len(live_pre), len(stage1)))
         except upx.UpstoxError as e:
             live_pre = None
             log("Upstox whole-market quotes not used: %s" % e)
-    stage1 = enrich_with_volume(stage1, settings, pause, log, live=live_pre)
+    stage1 = enrich_with_volume(stage1, settings, pause, log, live=live_pre, cache=cache)
     quotes = derive_quotes(stage1, now_utc)
     if not quotes:
         raise sc.ScanError("Yahoo returned charts but none with candles for today (holiday, or data not started).")
     identity = {s: s for s in quotes}
-    idx = {"NIFTY 50": index_row("^NSEI", now_utc), "BANK NIFTY": index_row("^NSEBANK", now_utc)}
+    if cache["idx_raw"] is None:                              # the two index strips are the same for both passes
+        cache["idx_raw"] = {"NIFTY 50": index_row("^NSEI", now_utc), "BANK NIFTY": index_row("^NSEBANK", now_utc)}
+    idx = copy.deepcopy(cache["idx_raw"])
     live_on = False
     ds = {"provider": "Yahoo Finance", "mode": "DELAYED", "reason": "No Upstox token is set, so prices are Yahoo's (about 15 minutes late).",
           "quotes_live": 0, "quotes_total": len(quotes), "candles_live": 0, "candles_failed": 0}
     if tok:
         try:                                                  # live data: any failure here leaves the scan exactly as it was, on Yahoo
-            key_map = upx.load_instruments()
+            key_map = _key_map(cache)
             probe = "RELIANCE" if "RELIANCE" in key_map else next(iter(key_map))
-            age = upx.freshness_minutes(upx.fetch_candles_today(key_map[probe], tok), now_utc)
+            age = upx.freshness_minutes(_today_candles(key_map[probe], probe, tok, cache), now_utc)
             if age is None or age > LIVE_GRACE_MIN:
                 raise upx.UpstoxError("Upstox candles are %s old: the feed is not live right now" % ("missing" if age is None else "%.0f minutes" % age))
-            lv = {s_: live_pre[s_] for s_ in quotes if live_pre and s_ in live_pre} or upx.fetch_ltp({s_: key_map[s_] for s_ in quotes if s_ in key_map}, tok, log=log)
+            lv = {s_: live_pre[s_] for s_ in quotes if live_pre and s_ in live_pre} or _live_quotes({s_: key_map[s_] for s_ in quotes if s_ in key_map}, tok, log, cache)
             n_live = apply_live(quotes, lv)
             if n_live < 0.5 * len(quotes):
                 raise upx.UpstoxError("Upstox quotes matched only %d of %d stocks" % (n_live, len(quotes)))
@@ -318,11 +387,10 @@ def run_intraday(settings: Dict, now_utc, pause: float, log: Callable[[str], Non
     log("Shortlist: %d stocks (early movers on unusual volume, within the %.1f%% chase limit)" % (len(short), max_move))
 
     def load(sym):
-        time.sleep(pause)
-        ser = sc.parse_chart(sc.yahoo_get(sc.chart_path(sym, "5d", "5m")), sym)
+        ser = _chart_5d(sym, pause, cache)
         if live_on and sym in key_map:                        # history from Yahoo, today's candles live from Upstox
             try:
-                ser = upx.merge_today(ser, upx.fetch_candles_today(key_map[sym], tok), now_utc)
+                ser = upx.merge_today(ser, _today_candles(key_map[sym], sym, tok, cache), now_utc)
                 ds["candles_live"] += 1
             except upx.UpstoxError as e:
                 ds["candles_failed"] += 1
