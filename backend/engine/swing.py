@@ -755,7 +755,10 @@ def plan_pick(sym, sig, bars, ind, i, f, rs, evidence):
     sd = b["d"]
     first = add_trading_days(sd, 1)
     valid_until = add_trading_days(sd, sig["valid_days"])
-    z = sc.size_position(ref, sig["stop"], f["capital"], f["max_loss_per_trade"], sw["max_position_pct"])
+    # Size for the WORST fill, not the trigger: the order is a stop-limit, so it can fill anywhere up to trigger + chase_atr x ATR.
+    # Sizing at the trigger made the real loss at the stop larger than the planned limit whenever the fill was above it.
+    worst = sc.tick(ref + sw["chase_atr"] * sig["atr"], up=True)
+    z = sc.size_position(worst, sig["stop"], f["capital"], f["max_loss_per_trade"], sw["max_position_pct"])
     shares = z["shares"] if z else 0
     ch = f["delivery_charges"]
     c_t = delivery_charges(ref, sig["target"], shares, ch) if shares else 0.0
@@ -792,6 +795,7 @@ def plan_pick(sym, sig, bars, ind, i, f, rs, evidence):
             "valid_days": sig["valid_days"], "valid_until": valid_until.isoformat(), "max_days": sig["max_days"],
             "review_by": add_trading_days(first, sig["max_days"] - 1).isoformat(), "exit_rule": sig["exit_rule"], "rule_text": rule,
             "atr": sig["atr"], "shares": shares, "cost": z["cost"] if z else 0.0, "max_loss": z["max_loss"] if z else 0.0,
+            "worst_entry": worst, "loss_at_trigger": round(risk * shares, 2),
             "charges_if_target": c_t, "charges_if_stop": c_s,
             "net_if_target": round(gross_t - c_t, 2) if shares else 0.0, "net_if_stop": round(-risk * shares - c_s, 2) if shares else 0.0,
             "rs": None if rs is None else round(rs), "vol_ratio": round(vr, 2), "score": round(score, 1),
