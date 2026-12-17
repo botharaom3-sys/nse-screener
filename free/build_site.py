@@ -144,6 +144,9 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     names = dict(sc.load_universe(run.UNIVERSE))
     doc = swing_screen.screen_loaded(bars_by, like, idx, info, now, settings, names, log, evidence=evidence or {})
     doc["source"] = "Yahoo Finance (free, unofficial)"
+    upx_.check_swing_doc(doc, now, log)               # every idea's close is cross-checked with Upstox when the token works
+    if (doc.get("price_check") or {}).get("status") == "checked":
+        doc["source"] = "Yahoo Finance daily candles, closes cross-checked with Upstox"
     return doc
 
 

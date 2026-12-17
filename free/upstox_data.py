@@ -222,3 +222,58 @@ def freshness_minutes(series: Dict, now_utc: datetime.datetime) -> Optional[floa
     if not series or not series.get("t"):
         return None
     return (now_utc.replace(tzinfo=datetime.timezone.utc).timestamp() - (max(series["t"]) + 300)) / 60.0
+
+
+# ---------------------------------------------------------------- close cross-check (swing ideas)
+CHECK_TOLERANCE_PCT = 1.0     # a swing idea's close may differ from Upstox's by at most this much
+
+
+def _market_open_ist(now_utc: datetime.datetime) -> bool:
+    t = now_utc + IST
+    return t.weekday() < 5 and datetime.time(9, 15) <= t.time() <= datetime.time(15, 45)
+
+
+def verify_closes(recs: List[Dict], ltp: Dict[str, Dict], now_utc: datetime.datetime, tol_pct: float = CHECK_TOLERANCE_PCT) -> Dict:
+    """Compare each idea's Yahoo-based daily close with Upstox's own figure and write the result on the idea.
+
+    While the market is open Upstox's last price is not a daily close, so its PREVIOUS close ('cp') is used; when the market is closed
+    its last price IS the close. Status per idea: VERIFIED (within tolerance), MISMATCH (further apart: the idea must not be trusted)
+    or UNVERIFIED (Upstox has no figure for the stock). Nothing is guessed: a missing figure is UNVERIFIED, never VERIFIED.
+    """
+    is_open = _market_open_ist(now_utc)
+    counts = {"VERIFIED": 0, "MISMATCH": 0, "UNVERIFIED": 0}
+    for r in recs:
+        q = ltp.get(str(r.get("symbol") or "").upper())
+        ref = None if not q else (q.get("cp") if is_open else q.get("last"))
+        try:
+            mine = float(r.get("close"))
+        except (TypeError, ValueError):
+            mine = None
+        if not ref or not mine or ref <= 0 or mine <= 0:
+            r["price_check"] = {"status": "UNVERIFIED", "upstox_close": ref, "diff_pct": None}
+        else:
+            diff = round((mine / ref - 1.0) * 100.0, 2)
+            r["price_check"] = {"status": "VERIFIED" if abs(diff) <= tol_pct else "MISMATCH", "upstox_close": round(ref, 2), "diff_pct": diff}
+        counts[r["price_check"]["status"]] += 1
+    return {"status": "checked", "tolerance_pct": tol_pct, "basis": "previous close" if is_open else "last price after the close", **counts}
+
+
+def check_swing_doc(doc: Dict, now_utc: datetime.datetime, log: Callable[[str], None] = lambda m: None) -> None:
+    """Cross-check a swing document's ideas against Upstox. Never raises: a problem is written to doc['price_check'] and the ideas stay as they were."""
+    recs = doc.get("recs") or []
+    tok = token()
+    if not recs:
+        doc["price_check"] = {"status": "nothing_to_check"}
+        return
+    if not tok:
+        doc["price_check"] = {"status": "no_token", "reason": "No Upstox token is set, so closes were not cross-checked."}
+        return
+    try:
+        key_map = load_instruments()
+        sym_to_key = {r["symbol"]: key_map[r["symbol"]] for r in recs if r["symbol"] in key_map}
+        ltp = fetch_ltp(sym_to_key, tok, log=log) if sym_to_key else {}
+        doc["price_check"] = verify_closes(recs, ltp, now_utc)
+        log("Upstox close check: %(VERIFIED)d verified, %(MISMATCH)d mismatch, %(UNVERIFIED)d unverified" % doc["price_check"])
+    except UpstoxError as e:
+        doc["price_check"] = {"status": "unavailable", "reason": str(e)}
+        log("Upstox close check not done: %s" % e)
