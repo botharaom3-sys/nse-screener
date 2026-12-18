@@ -1,0 +1,339 @@
+name: screener
+
+on:
+  schedule:
+    - cron: "0 11 * * 1-5"        # 16:30 IST, Mon-Fri: swing scan after the close
+    - cron: "*/15 4-9 * * 1-5"    # 09:30-15:45 IST, Mon-Fri: intraday scan about every 15 minutes (GitHub may start it a few minutes late)
+    - cron: "30 3 * * 0"          # Sunday 09:00 IST: the weekly swing back-test (evidence for every trade card)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to scan"
+        default: both
+        type: choice
+        options: [both, swing, intraday, backtest]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write      # lets the last step queue the next intraday scan (see 'Queue the next intraday scan')
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      chain: ${{ steps.nxt.outputs.chain }}
+      after: ${{ steps.nxt.outputs.after }}
+      keeper: ${{ steps.nxt.outputs.keeper }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install SQLAlchemy==2.1.9
+      # keep the previous results between runs (an intraday run must not erase the last swing scan)
+      - uses: actions/cache@v4
+        with:
+          path: site/data
+          key: sitedata-${{ github.run_id }}
+          restore-keys: sitedata-
+      - name: Decide what to scan
+        id: m
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 11 * * 1-5" ]; then
+            echo "mode=swing" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 3 * * 0" ]; then
+            echo "mode=backtest" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=intraday" >> "$GITHUB_OUTPUT"
+          fi
+      - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+      - name: Send email alerts (does nothing until the email secrets are added)
+        if: always()
+        continue-on-error: true
+        run: python free/notify.py --data site/data --mode "${{ steps.m.outputs.mode }}" ${{ job.status == 'failure' && '--fail' || '' }}
+        env:
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+      - name: Summarise the scan
+        id: chk
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          def rd(n):
+              try:
+                  return json.load(open(os.path.join("site", "data", n)))
+              except Exception:
+                  return None
+          m = rd("meta.json") or {}
+          e = m.get("errors", {})
+          def line(part, fname, key):
+              doc = rd(fname)
+              if part in e:
+                  return "FAILED - " + str(e[part])
+              if doc is None:
+                  return "no result yet" + ((" - " + str(m.get("intraday_note"))) if part == "intraday" and m.get("intraday_note") else "")
+              extra = (" | " + str(doc.get("today_verdict"))[:90]) if (part == "swing" and not doc.get("recs") and doc.get("today_verdict")) else ""
+              return "ok - %d ideas, data as of %s%s" % (len(doc.get("recs", [])), doc.get(key), extra)
+          for part, f, k in (("swing", "swing.json", "signal_date"), ("intraday", "intraday.json", "data_as_of")):
+              print("%s_msg=%s" % (part, line(part, f, k).replace("\n", " ").replace("\r", " ")[:180]))
+          bt = rd("backtest.json")
+          if "backtest" in e:
+              bmsg = "FAILED - " + str(e["backtest"])
+          elif bt is None:
+              bmsg = "not run yet"
+          else:
+              bmsg = "ok - %d stocks; " % bt.get("stocks", 0) + ", ".join("%s %s (%s trades)" % (k2, v2.get("verdict"), v2.get("stats", {}).get("n")) for k2, v2 in bt.get("setups", {}).items())
+          print("backtest_msg=%s" % bmsg.replace("\n", " ").replace("\r", " ")[:180])
+          for k2 in ("BREAKOUT", "PULLBACK", "NR7", "RSI2"):
+              v2 = (bt or {}).get("setups", {}).get(k2)
+              if not v2:
+                  print("bt_%s=not run yet" % k2)
+                  continue
+              st2 = v2.get("stats", {})
+              print("bt_%s=n=%s won=%s%% avgR=%s random=%s edge=%s halves=%s/%s -> %s" % (k2, st2.get("n"), st2.get("win_pct"), st2.get("exp_R"), st2.get("control_exp_R"), st2.get("edge_R"), st2.get("exp_first_half"), st2.get("exp_second_half"), v2.get("verdict")))
+          PY
+      - name: "RESULT swing: ${{ steps.chk.outputs.swing_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT intraday: ${{ steps.chk.outputs.intraday_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT backtest: ${{ steps.chk.outputs.backtest_msg }}"
+        if: always()
+        run: "true"
+      - name: "RESULT BREAKOUT: ${{ steps.chk.outputs.bt_BREAKOUT }}"
+        if: always()
+        run: "true"
+      - name: "RESULT PULLBACK: ${{ steps.chk.outputs.bt_PULLBACK }}"
+        if: always()
+        run: "true"
+      - name: "RESULT NR7: ${{ steps.chk.outputs.bt_NR7 }}"
+        if: always()
+        run: "true"
+      - name: "RESULT RSI2: ${{ steps.chk.outputs.bt_RSI2 }}"
+        if: always()
+        run: "true"
+      - name: Read the data source
+        id: src
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              ds = (json.load(open("site/data/intraday.json")).get("data_source") or {})
+              if ds.get("mode") == "LIVE":
+                  msg = "LIVE (Upstox) %s of %s stocks, %s live candles, %s fell back" % (ds.get("quotes_live"), ds.get("quotes_total"), ds.get("candles_live"), ds.get("candles_failed"))
+              elif ds:
+                  msg = "DELAYED (Yahoo): " + str(ds.get("reason") or "no reason given")[:110]
+              else:
+                  msg = "no data source in the last intraday result (market closed or not run)"
+          except Exception as e:
+              msg = "could not read: %s" % type(e).__name__
+          try:
+              o = json.load(open("site/data/options.json"))
+              first = str(o.get("reason") or ((o.get("skipped") or [{}])[0].get("reason") or ""))[:90]
+              om = "options: %s, %d call(s), %d skipped%s" % (o.get("status"), len(o.get("calls", [])), len(o.get("skipped", [])), (" - " + first) if first else "")
+          except Exception:
+              om = "options: no result"
+          qm = []
+          for fname, label in (("swing.json", "swing screen"), ("backtest.json", "back-test")):
+              try:
+                  q = json.load(open("site/data/" + fname)).get("data_quality")
+                  if q:
+                      qm.append("%s left out %d of %d" % (label, q.get("blocked", 0), q.get("checked", 0)))
+              except Exception:
+                  pass
+          try:
+              ig = json.load(open("site/data/journal.json")).get("integrity") or {}
+              qm.append("journal %s calls, %s altered" % (ig.get("trades"), ig.get("altered_count")))
+          except Exception:
+              qm.append("journal: no result")
+          print("msg=" + (msg + " | " + om + " | quality: " + "; ".join(qm)).replace("\n", " "))
+          PY
+      - name: "RESULT data: ${{ steps.src.outputs.msg }}"
+        if: always()
+        run: "true"
+      - name: Read the swing ideas
+        id: sw
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              recs = json.load(open("site/data/swing.json")).get("recs") or []
+          except Exception:
+              recs = []
+          g = lambda r, k: r.get(k) if r.get(k) is not None else ""
+          for i, r in enumerate(recs[:8], 1):
+              res = r.get("research") or {}
+              line = "|".join(str(x) for x in (r.get("symbol"), r.get("setup"), res.get("grade"), 1 if r.get("watchlist") else 0, g(r, "confirm_score"), g(r, "engine_score"), g(r, "rs"),
+                      g(r, "reward_risk"), g(r, "vol_ratio"), g(r, "next_resistance"), g(r, "current_price"), g(r, "risk_per_share"), g(r, "stress_loss"), g(r, "max_loss"),
+                      g(r, "entry_low"), g(r, "entry_high"), g(r, "stop"), g(r, "target1"), g(r, "target2"), g(r, "weekly"), g(r, "horizon"), g(r, "shares"), g(res, "stress_loss"), g(res, "planned_loss")))
+              print("i%d=%s" % (i, line))
+          PY
+      - name: "IDEA 1: ${{ steps.sw.outputs.i1 }}"
+        if: ${{ always() && steps.sw.outputs.i1 != '' }}
+        run: "true"
+      - name: "IDEA 2: ${{ steps.sw.outputs.i2 }}"
+        if: ${{ always() && steps.sw.outputs.i2 != '' }}
+        run: "true"
+      - name: "IDEA 3: ${{ steps.sw.outputs.i3 }}"
+        if: ${{ always() && steps.sw.outputs.i3 != '' }}
+        run: "true"
+      - name: "IDEA 4: ${{ steps.sw.outputs.i4 }}"
+        if: ${{ always() && steps.sw.outputs.i4 != '' }}
+        run: "true"
+      - name: "IDEA 5: ${{ steps.sw.outputs.i5 }}"
+        if: ${{ always() && steps.sw.outputs.i5 != '' }}
+        run: "true"
+      - name: "IDEA 6: ${{ steps.sw.outputs.i6 }}"
+        if: ${{ always() && steps.sw.outputs.i6 != '' }}
+        run: "true"
+      - name: "IDEA 7: ${{ steps.sw.outputs.i7 }}"
+        if: ${{ always() && steps.sw.outputs.i7 != '' }}
+        run: "true"
+      - name: "IDEA 8: ${{ steps.sw.outputs.i8 }}"
+        if: ${{ always() && steps.sw.outputs.i8 != '' }}
+        run: "true"
+      - name: Read the option calls
+        id: oc
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              calls = json.load(open("site/data/options.json")).get("calls") or []
+          except Exception:
+              calls = []
+          for i, c in enumerate(calls[:4], 1):
+              print("c%d=%s" % (i, "%s %g %s %s | ask %.2f SL %.2f T1 %.2f (+%d%%, stock %+.1f%% to %g) T2 %.2f (+%d%%, stock %+.1f%% to %g) | spot %g | %dd | delta %.2f IV %s/%s POP %s | OI score %d PCR %s" % (
+                  c["symbol"], c["strike"], c["side"], c["expiry"], c["entry_high"], c["sl"], c["t1"], c.get("gain_t1_pct", 0), c.get("t1_move_pct", 0), c.get("t1_stock_level", 0),
+                  c["t2"], c.get("gain_t2_pct", 0), c.get("t2_move_pct", 0), c.get("t2_stock_level", 0), c["spot"], c["dte"], c["delta"], c.get("iv"), c.get("iv_model"), c.get("pop"), c["oi_score"], c.get("pcr"))))
+          PY
+      - name: "CALL 1: ${{ steps.oc.outputs.c1 }}"
+        if: ${{ always() && steps.oc.outputs.c1 != '' }}
+        run: "true"
+      - name: "CALL 2: ${{ steps.oc.outputs.c2 }}"
+        if: ${{ always() && steps.oc.outputs.c2 != '' }}
+        run: "true"
+      - name: "CALL 3: ${{ steps.oc.outputs.c3 }}"
+        if: ${{ always() && steps.oc.outputs.c3 != '' }}
+        run: "true"
+      - name: "CALL 4: ${{ steps.oc.outputs.c4 }}"
+        if: ${{ always() && steps.oc.outputs.c4 != '' }}
+        run: "true"
+      - name: Look up a stock in the journal
+        id: jl
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          try:
+              rows = list((json.load(open("site/data/journal.json")).get("trades") or {}).values())
+          except Exception:
+              rows = []
+          hit = [r for r in rows if "TVS" in str(r.get("symbol", "")).upper() or "TVS" in str(r.get("name", "")).upper()]
+          hit.sort(key=lambda r: str(r.get("logged_at") or r.get("signal_date")), reverse=True)
+          print("n=%d" % len(hit))
+          for i, r in enumerate(hit[:6], 1):
+              print("j%d=%s" % (i, "|".join(str(r.get(k, "")) for k in ("symbol", "kind", "setup", "direction", "signal_date", "signal_time", "logged_at", "status", "entry_planned", "stop", "target", "entry", "exit", "exit_date", "reason", "R_net", "note"))))
+          PY
+      - name: "JOURNAL lookup: ${{ steps.jl.outputs.n }} TVS row(s)"
+        if: always()
+        run: "true"
+      - name: "JROW 1: ${{ steps.jl.outputs.j1 }}"
+        if: ${{ always() && steps.jl.outputs.j1 != '' }}
+        run: "true"
+      - name: "JROW 2: ${{ steps.jl.outputs.j2 }}"
+        if: ${{ always() && steps.jl.outputs.j2 != '' }}
+        run: "true"
+      - name: "JROW 3: ${{ steps.jl.outputs.j3 }}"
+        if: ${{ always() && steps.jl.outputs.j3 != '' }}
+        run: "true"
+      - name: "JROW 4: ${{ steps.jl.outputs.j4 }}"
+        if: ${{ always() && steps.jl.outputs.j4 != '' }}
+        run: "true"
+      - name: "JROW 5: ${{ steps.jl.outputs.j5 }}"
+        if: ${{ always() && steps.jl.outputs.j5 != '' }}
+        run: "true"
+      - name: "JROW 6: ${{ steps.jl.outputs.j6 }}"
+        if: ${{ always() && steps.jl.outputs.j6 != '' }}
+        run: "true"
+      - name: Decide whether to queue the next scan
+        id: nxt
+        if: always()
+        env:
+          MODE: ${{ steps.m.outputs.mode }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, datetime, os
+          now = datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
+          weekday = now.weekday() < 5
+          try:
+              d = json.load(open("site/data/intraday.json"))
+              today_ok = (d.get("status") == "ok" and str(d.get("data_as_of") or "")[:10] == now.date().isoformat()) or d.get("status") == "waiting"      # "waiting" = NSE is open and the opening range is still forming
+          except Exception:
+              today_ok = False
+          ok = weekday and datetime.time(9, 10) <= now.time() <= datetime.time(15, 20) and today_ok
+          after = weekday and datetime.time(15, 20) < now.time() < datetime.time(16, 25) and today_ok        # the market was open today and the chain is ending: the daily scan comes next
+          print("chain=" + ("yes" if ok else "no"))
+          print("after=" + ("yes" if after else "no"))
+          keeper = ""
+          if not ok and not after and os.environ.get("MODE") in ("intraday", "swing", "both"):
+              t = now.replace(hour=9, minute=16, second=0, microsecond=0)         # the next market morning: today if it has not happened yet, else the next weekday
+              if now >= t or now.weekday() >= 5:
+                  t += datetime.timedelta(days=1)
+              while t.weekday() >= 5:
+                  t += datetime.timedelta(days=1)
+              keeper = t.strftime("%Y-%m-%dT%H:%M")
+          print("keeper=" + keeper)
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
+      - name: Queue the next intraday scan
+        if: ${{ needs.build.outputs.chain == 'yes' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 90
+          gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=intraday
+      - name: Queue the next market morning
+        if: ${{ needs.build.outputs.keeper != '' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEPER_AT: ${{ needs.build.outputs.keeper }}
+        run: gh workflow run keeper.yml --repo "$GITHUB_REPOSITORY" --ref main -f target="$KEEPER_AT" -f hops=0
+      - name: Queue the after-close swing scan
+        if: ${{ needs.build.outputs.after == 'yes' && vars.AUTO_REFRESH != 'off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date +%s); target=$(TZ=Asia/Kolkata date -d "today 16:32" +%s); wait=$((target - now))
+          if [ "$wait" -gt 0 ] && [ "$wait" -lt 5400 ]; then echo "waiting $wait s for 16:32 IST"; sleep "$wait"; fi
+          gh workflow run screener.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=swing
