@@ -1,2 +1,6 @@
 # NSE market holidays, one date per line (YYYY-MM-DD). Add the year's holidays from nseindia.com so the site does not call a holiday "open".
-# 2026-12-25
+# Dates and the 3-day signal window, review-by and expiry maths all skip these days.
+2026-12-25
+# NSE had not published its 2027 list on 17 Dec 2026. 26 Jan is Republic Day, a fixed national holiday; confirm it when the NSE circular is out.
+2027-01-26
+# Add the rest of the 2027 list from nseindia.com once it is published (festival dates move every year).
