@@ -28,6 +28,7 @@ import runners as runners_mod                               # noqa: E402
 import sectors as sectors_mod                               # noqa: E402
 import options_calls as options_mod                         # noqa: E402
 import upstox_data as upx_                                  # noqa: E402
+import events as ev_                                       # noqa: E402
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
@@ -126,14 +127,14 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
             cum += t["R_net"]
             curve.append([str(t["exit_date"]), round(cum, 2)])
         step = max(1, len(curve) // 120)
-        out["setups"][name] = {"label": swing.SETUP_LABEL[name], "stats": st, "verdict": v, "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
+        out["setups"][name] = {"label": swing.SETUP_LABEL[name], "research": name in swing.RESEARCH_SETUPS, "stats": st, "verdict": v, "account": swing.account_sim(trades, f), "account_control": swing.account_sim(ctl.get(name, []), f), "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
     out["setups"] = dict(sorted(out["setups"].items(), key=lambda kv: kv[0] != "RANGE"))      # newest setup first, so it is visible in the short run summary
-    out["notes"] = ["Long-only daily trades, costs (%.2f%% round trip) and slippage (%.2f%% a side) included." % (sw["cost_roundtrip_pct"], sw["slippage_pct_per_side"]),
+    out["notes"] = ["Long-only daily trades. Costs are worked out for the position size this account trades (%.2f%% round trip, which includes the flat depository fee) plus slippage (%.2f%% a side)." % (swing.effective_cost_pct(sw, f), sw["slippage_pct_per_side"]),
                     "SURVIVORSHIP BIAS: it tests today's most liquid stocks only. Stocks that were delisted, merged or collapsed during these years are missing, so results are, if anything, too optimistic. A setup that fails here has failed on the easy version of the test.",
                     "Stocks with an unadjusted split or bonus, a trading halt or missing volume in their history are left out (%d of %d checked), because those faults create fake gaps and fake trades." % (dq_sum["blocked"], dq_sum["checked"]),
                     "Walk-forward: every calendar year is also scored separately (column 'By year'). A pass needs at least 60% of the judgeable years positive after costs, so one lucky year cannot carry a setup.",
                     "Yahoo data is unofficial and daily candles only: this tests the swing setups, not the intraday strategies (those are scored forward, in the Journal).",
-                    "PASSED means: enough trades, positive in both halves of history, and an edge over matched control trades. It means 'did not fail', not 'will work'."]
+                    "PASSED means: enough trades, positive in both halves of history and in most years, and an edge over matched control trades, with the t-test clustered by month because trades taken in the same month are not independent. It means 'did not fail', not 'will work'."]
     return out, engine_doc
 
 
@@ -145,6 +146,7 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     doc = swing_screen.screen_loaded(bars_by, like, idx, info, now, settings, names, log, evidence=evidence or {})
     doc["source"] = "Yahoo Finance (free, unofficial)"
     upx_.check_swing_doc(doc, now, log)               # every idea's close is cross-checked with Upstox when the token works
+    ev_.annotate_doc(doc, now, log)                   # results dates, ex-dates and the F&O ban list; "unavailable" is reported, never read as "clear"
     if (doc.get("price_check") or {}).get("status") == "checked":
         doc["source"] = "Yahoo Finance daily candles, closes cross-checked with Upstox"
     return doc
@@ -255,6 +257,7 @@ def main(argv=None):
         shutil.copy(os.path.join(HERE, "site", "index.html"), os.path.join(args.out, "index.html"))
         return 0
     errors.pop("settings", None)
+    swing.HOLIDAYS = set(holidays)                           # signal windows and review-by dates skip NSE holidays too
     market.get_holidays = lambda: holidays                   # the free build has no database; holidays come from free/holidays.txt
     meta["settings"] = {"capital": settings["risk"]["capital"], "max_loss_per_trade": ss.effective_max_loss(settings), "max_daily_loss": settings["risk"]["max_daily_loss"],
                         "min_rr": settings["risk"]["min_rr"]}
