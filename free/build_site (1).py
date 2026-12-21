@@ -27,7 +27,9 @@ import fno as fno_list                                      # noqa: E402
 import runners as runners_mod                               # noqa: E402
 import sectors as sectors_mod                               # noqa: E402
 import options_calls as options_mod                         # noqa: E402
+import option_strats as strat_mod                          # noqa: E402
 import upstox_data as upx_                                  # noqa: E402
+import events as ev_                                       # noqa: E402
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
@@ -126,14 +128,14 @@ def build_backtest(settings, now, pause, symbols, rng="5y"):
             cum += t["R_net"]
             curve.append([str(t["exit_date"]), round(cum, 2)])
         step = max(1, len(curve) // 120)
-        out["setups"][name] = {"label": swing.SETUP_LABEL[name], "stats": st, "verdict": v, "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
+        out["setups"][name] = {"label": swing.SETUP_LABEL[name], "research": name in swing.RESEARCH_SETUPS, "stats": st, "verdict": v, "account": swing.account_sim(trades, f), "account_control": swing.account_sim(ctl.get(name, []), f), "curve": curve[::step] + ([curve[-1]] if curve and (len(curve) - 1) % step else [])}
     out["setups"] = dict(sorted(out["setups"].items(), key=lambda kv: kv[0] != "RANGE"))      # newest setup first, so it is visible in the short run summary
-    out["notes"] = ["Long-only daily trades, costs (%.2f%% round trip) and slippage (%.2f%% a side) included." % (sw["cost_roundtrip_pct"], sw["slippage_pct_per_side"]),
+    out["notes"] = ["Long-only daily trades. Costs are worked out for the position size this account trades (%.2f%% round trip, which includes the flat depository fee) plus slippage (%.2f%% a side)." % (swing.effective_cost_pct(sw, f), sw["slippage_pct_per_side"]),
                     "SURVIVORSHIP BIAS: it tests today's most liquid stocks only. Stocks that were delisted, merged or collapsed during these years are missing, so results are, if anything, too optimistic. A setup that fails here has failed on the easy version of the test.",
                     "Stocks with an unadjusted split or bonus, a trading halt or missing volume in their history are left out (%d of %d checked), because those faults create fake gaps and fake trades." % (dq_sum["blocked"], dq_sum["checked"]),
                     "Walk-forward: every calendar year is also scored separately (column 'By year'). A pass needs at least 60% of the judgeable years positive after costs, so one lucky year cannot carry a setup.",
                     "Yahoo data is unofficial and daily candles only: this tests the swing setups, not the intraday strategies (those are scored forward, in the Journal).",
-                    "PASSED means: enough trades, positive in both halves of history, and an edge over matched control trades. It means 'did not fail', not 'will work'."]
+                    "PASSED means: enough trades, positive in both halves of history and in most years, and an edge over matched control trades, with the t-test clustered by month because trades taken in the same month are not independent. It means 'did not fail', not 'will work'."]
     return out, engine_doc
 
 
@@ -145,6 +147,7 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     doc = swing_screen.screen_loaded(bars_by, like, idx, info, now, settings, names, log, evidence=evidence or {})
     doc["source"] = "Yahoo Finance (free, unofficial)"
     upx_.check_swing_doc(doc, now, log)               # every idea's close is cross-checked with Upstox when the token works
+    ev_.annotate_doc(doc, now, log)                   # results dates, ex-dates and the F&O ban list; "unavailable" is reported, never read as "clear"
     if (doc.get("price_check") or {}).get("status") == "checked":
         doc["source"] = "Yahoo Finance daily candles, closes cross-checked with Upstox"
     return doc
@@ -206,6 +209,69 @@ def build_options_doc(data_dir, now, log):
     except upx_.UpstoxError as e:
         return {**base, "status": "unavailable", "reason": "%s. Option calls are paused until it works." % str(e).rstrip("."), "ideas_checked": len(ideas), "ideas_as_of": ideas_as_of}
     doc["status"], doc["reason"], doc["ideas_as_of"] = "ok", "", ideas_as_of
+    return doc
+
+
+def _yahoo_closes(sym, now, index=False):
+    """Daily closes for realised volatility and trend (2 years); None if Yahoo will not give them. Never raises."""
+    try:
+        path = sc.index_chart_path(sym, "2y", "1d") if index else sc.chart_path(sym, "2y", "1d")
+        return [b["c"] for b in swing.daily_bars(sc.parse_chart(sc.yahoo_get(path), sym), now)]
+    except sc.ScanError:
+        return None
+
+
+def build_strategies_doc(data_dir, now, log, settings):
+    """Option strategies (defined risk first) for Nifty, Bank Nifty and up to 4 F&O stocks from today's ideas, from the live Upstox chain.
+    Never raises for data problems: the reason goes in the doc. Also grows the ATM implied-volatility history (iv_history.json) one reading per day."""
+    stamp = (now + IST).isoformat(timespec="minutes")
+    limit = float(ss.effective_max_loss(settings))
+    base = {"underlyings": [], "skipped": [], "as_of": stamp, "limits": {"max_loss": limit, "risk_pct": strat_mod.CFG["risk_pct"]}, "note": ""}
+    tok = upx_.token()
+    if not tok:
+        return {**base, "status": "needs_token", "reason": "Option strategies need the live Upstox option chain. Add the UPSTOX_ANALYTICS_TOKEN secret."}
+
+    def rd(name):
+        try:
+            with open(os.path.join(data_dir, name), encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+    today = (now + IST).date().isoformat()
+    docs = {}
+    for kind in ("intraday", "swing"):
+        d = rd("fno_%s.json" % kind)
+        if d and d.get("status") == "ok" and not (kind == "intraday" and str(d.get("data_as_of") or "")[:10] != today):
+            docs[kind] = d
+    index_closes = {"NIFTY": _yahoo_closes("^NSEI", now, True), "BANKNIFTY": _yahoo_closes("^NSEBANK", now, True)}
+    try:
+        key_map = upx_.load_instruments()
+    except upx_.UpstoxError as e:
+        return {**base, "status": "unavailable", "reason": "%s. Option strategies are paused until it works." % str(e).rstrip(".")}
+    unders = [{"name": "NIFTY", "key": "NSE_INDEX|Nifty 50", "kind": "index"}, {"name": "BANKNIFTY", "key": "NSE_INDEX|Nifty Bank", "kind": "index"}]
+    stock_view = {}
+    for idea in options_mod.collect_ideas(docs)[:4]:
+        key = key_map.get(idea["symbol"])
+        if key:
+            unders.append({"name": idea["symbol"], "key": key, "kind": "stock"})
+            stock_view[idea["symbol"]] = "bullish" if idea["direction"] == "BUY" else "bearish"
+    cache = dict(index_closes)
+
+    def closes_of(name):
+        if name not in cache:
+            cache[name] = _yahoo_closes(name, now)
+        return cache[name]
+    evs = ((ev_._CACHE.get("ev") or {}).get("events")) or {}
+    hist_path = os.path.join(data_dir, "iv_history.json")
+    hist = rd("iv_history.json")
+    hist = hist if isinstance(hist, dict) else {}
+    try:
+        doc = strat_mod.build(unders, upx_.get_json, tok, now, closes_of, lambda n: stock_view.get(n) or strat_mod.view_from_bars(index_closes.get(n) or []),
+                              lambda n: evs.get(n, []), hist, limit, log=log)
+    except upx_.UpstoxError as e:
+        return {**base, "status": "unavailable", "reason": "%s. Option strategies are paused until it works." % str(e).rstrip(".")}
+    write_json(hist, hist_path)
+    doc["status"], doc["reason"] = "ok", ""
     return doc
 
 
@@ -337,6 +403,15 @@ def main(argv=None):
         except Exception as e:
             errors["options"] = "option calls failed: %s: %s [at %s]" % (type(e).__name__, e, where(e))
             log(traceback.format_exc())
+    if not symbols and any(p_ in parts for p_ in ("swing", "intraday")):
+        try:                                                  # option strategies: optional, so a failure is written into its own file and never flags the whole page
+            sdoc = build_strategies_doc(data_dir, now, log, settings)
+            log("Option strategies: %s (%d underlyings, %d skipped)%s" % (sdoc.get("status"), len(sdoc.get("underlyings", [])), len(sdoc.get("skipped", [])), " - " + sdoc["reason"] if sdoc.get("reason") else ""))
+        except Exception as e:
+            sdoc = {"status": "unavailable", "reason": "option strategies failed: %s: %s" % (type(e).__name__, e), "underlyings": [], "skipped": [], "as_of": (now + IST).isoformat(timespec="minutes"),
+                    "limits": {"max_loss": 0, "risk_pct": 1.0}, "note": ""}
+            log(traceback.format_exc())
+        write_json(sdoc, os.path.join(data_dir, "strategies.json"))
     meta["last_ok"] = not errors
     write_json(meta, meta_path)
     shutil.copy(os.path.join(HERE, "site", "index.html"), os.path.join(args.out, "index.html"))
