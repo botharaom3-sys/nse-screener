@@ -14,7 +14,7 @@ on:
         options: [both, swing, intraday, backtest]
 
 permissions:
-  contents: read
+  contents: write     # lets the backup step commit the journal to the data-backup branch (it never touches your code or the main branch)
   pages: write
   id-token: write
   actions: write      # lets the last step queue the next intraday scan (see 'Queue the next intraday scan')
@@ -43,6 +43,11 @@ jobs:
           path: site/data
           key: sitedata-${{ github.run_id }}
           restore-keys: sitedata-
+      - name: Restore the journal backup if the cache was empty
+        continue-on-error: true
+        run: python free/backup.py restore --data site/data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Decide what to scan
         id: m
         run: |
@@ -58,6 +63,22 @@ jobs:
       - run: python free/build_site.py --mode "${{ steps.m.outputs.mode }}" --out site
         env:
           UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+      - name: Send email alerts (does nothing until the email secrets are added)
+        if: always()
+        continue-on-error: true
+        run: python free/notify.py --data site/data --mode "${{ steps.m.outputs.mode }}" ${{ job.status == 'failure' && '--fail' || '' }}
+        env:
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+      - name: Back up the journal and results to the data-backup branch
+        if: always() && steps.m.outputs.mode != 'intraday'
+        continue-on-error: true
+        run: python free/backup.py save --data site/data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Summarise the scan
         id: chk
         if: always()
