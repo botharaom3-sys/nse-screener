@@ -34,7 +34,7 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null, OPT = null;
+let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null, OPT = null, STRAT = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -218,11 +218,12 @@ function evidenceBoard() {
     if (b && b.verdict === "PASSED" && fN >= 30 && fAvg > 0) { label = "PROVEN SO FAR (keep logging)"; cls = "green"; }
     else if ((b && b.verdict === "NOT PASSED" && st.n >= 100) || (fN >= 50 && fAvg <= 0)) { label = "FAILED: do not trade"; cls = "red"; }
     else { label = "UNPROVEN: " + (need ? need + " more trades needed" : "needs forward results (30+ closed, positive)"); cls = "amber"; }
+    if (b && b.research) { label = "RESEARCH: back-test " + String(b.verdict || "").toLowerCase() + ", not traded live"; cls = "amber"; }
     return { name, intraday, b, st, yrs, pos, fN, fAvg, logged: mine.length, label, cls, sort: cls === "green" ? 0 : cls === "amber" ? 1 : 2 };
   }).sort((a, c) => a.sort - c.sort || a.name.localeCompare(c.name));
   sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Setup", "Back-test (daily)", "By year", "Forward journal", "Status"].map((x) => h("th", {}, x)))),
-    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { "data-l": "Setup" }, h("b", {}, r.name), h("div", { class: "note" }, r.intraday ? "intraday" : "swing / positional")),
-      h("td", { "data-l": "Back-test" }, r.st ? [fmt(r.st.n, 0) + " trades · " + fmt(r.st.exp_R, 2) + "R avg", h("div", { class: "note" }, r.b.verdict)] : h("span", { class: "muted" }, "none: free data is too short")),
+    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", { "data-l": "Setup" }, h("b", {}, r.name), h("div", { class: "note" }, r.intraday ? "intraday" : r.b && r.b.research ? "research variant: back-test only, compare with the original" : "swing / positional")),
+      h("td", { "data-l": "Back-test" }, r.st ? [fmt(r.st.n, 0) + " trades · " + fmt(r.st.exp_R, 2) + "R avg", h("div", { class: "note" }, r.b.verdict)].concat(acctText(r.b.account) ? [h("div", { class: "note" }, acctText(r.b.account))] : []).concat(ctlText(r.b.account_control) ? [h("div", { class: "note" }, ctlText(r.b.account_control))] : []) : h("span", { class: "muted" }, "none: free data is too short")),
       h("td", { "data-l": "By year" }, r.yrs.length >= 3 ? r.pos + " of " + r.yrs.length + " years positive" : h("span", { class: "muted" }, r.st ? "too few years to judge" : "-")),
       h("td", { "data-l": "Forward" }, r.fN + " closed" + (r.fAvg != null ? " · " + fmt(r.fAvg, 2) + "R avg" : ""), h("div", { class: "note" }, r.logged + " logged")),
       h("td", { "data-l": "Status" }, h("span", { class: "pill " + r.cls }, h("b", {}, r.label)))))))));
@@ -241,6 +242,8 @@ function dataHealthPanel() {
     ["F&O swing", FNO_S ? pill(freshSwing(FNO_S, "fno_swing")) : h("span", { class: "pill old" }, "UNVERIFIED"), FNO_S ? freshSwing(FNO_S, "fno_swing").text : "no result yet"],
     ["Swing close check (Upstox)", h("span", { class: "pill " + (SWING && SWING.price_check && SWING.price_check.status === "checked" ? (SWING.price_check.MISMATCH ? "old" : "cur") : "old") }, h("b", {}, SWING && SWING.price_check && SWING.price_check.status === "checked" ? (SWING.price_check.MISMATCH ? "MISMATCH" : "CHECKED") : "NOT CHECKED")),
       SWING && SWING.price_check ? (SWING.price_check.status === "checked" ? SWING.price_check.VERIFIED + " verified, " + SWING.price_check.MISMATCH + " mismatch, " + SWING.price_check.UNVERIFIED + " not available (basis: " + SWING.price_check.basis + ")" : (SWING.price_check.reason || SWING.price_check.status)) : "no result yet"],
+    ["Company events (NSE)", h("span", { class: "pill " + (SWING && SWING.event_sources && SWING.event_sources.meetings && SWING.event_sources.meetings.status === "ok" ? "cur" : "old") }, h("b", {}, SWING && SWING.event_sources && SWING.event_sources.meetings && SWING.event_sources.meetings.status === "ok" ? "CHECKED" : "NOT CHECKED")),
+      SWING && SWING.event_sources ? ["ban", "meetings", "actions"].map((k) => { const s_ = (SWING.event_sources || {})[k]; return k + ": " + (s_ ? s_.status + (s_.reason ? " (" + s_.reason + ")" : s_.count != null ? " (" + s_.count + ")" : "") : "not run"); }).join("; ") : "no result yet"],
     ["Option calls", h("span", { class: "pill " + (OPT && OPT.status === "ok" ? "cur" : "old") }, h("b", {}, OPT && OPT.status === "ok" ? "BUILT" : "UNVERIFIED")), optMsg]];
   sec_.append(h("div", { class: "tw" }, h("table", {}, h("tbody", {}, items.map((x) => h("tr", {}, h("td", {}, h("b", {}, x[0])), h("td", {}, x[1]), h("td", { class: "note" }, x[2])))))));
   const lis = [dq(SWING && SWING.data_quality, "Daily history behind the swing screen"), dq(BT && BT.data_quality, "Daily history behind the back-test")].filter(Boolean);
@@ -309,6 +312,8 @@ function mondayPlan(list) {
     if (stressX !== null && stressX > 2.5) fails.push("a gap could lose " + fmt(stressX, 1) + "x the planned loss");
     const pc = r.price_check;
     if (pc && pc.status === "MISMATCH") fails.push("close differs from Upstox by " + fmt(Math.abs(pc.diff_pct), 1) + "% (data not trusted)");
+    const resEv = (r.events || []).find((e) => e.kind === "RESULTS" && e.in_window);
+    if (resEv) fails.push("results on " + shortDate(resEv.date) + " (" + resEv.days + (resEv.days === 1 ? " day" : " days") + " away) fall inside the holding period: a results gap can jump past the stop");
     const expired = isExpired(r);
     if (expired) fails.unshift("signal window ended on " + shortDate(expiresOn(r)) + " (valid for " + (+r.valid_days || 3) + " trading days): the entry is no longer valid");
     const hard = expired || fails.filter((f) => !f.startsWith("rating is B")).length > 0;
@@ -320,7 +325,7 @@ function mondayPlan(list) {
     const tied = i > 0 && rated[i - 1].c.total - c.total < 5;
     const col = dec === "EXPIRED" ? "red" : paper ? "amber" : dec === "TAKE" ? "green" : dec === "WAIT" ? "amber" : "red";
     return h("tr", {}, h("td", { "data-l": "Rank" }, h("b", { style: "font-size:16px" }, "#" + (i + 1)), tied ? h("div", { class: "note amber", title: "Within 5 points of the idea above: treat as a tie and use the tie-breakers" }, "tied") : null),
-      h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, r.symbol), h("div", { class: "note" }, c.rating + " · " + fmt(c.total, 0) + "/100 · grade " + (c.grade || "-")), h("div", { class: "note " + (pc && pc.status === "VERIFIED" ? "green" : pc && pc.status === "MISMATCH" ? "red" : "") }, pc && pc.status === "VERIFIED" ? "close verified with Upstox" : pc && pc.status === "MISMATCH" ? "close does NOT match Upstox" : "close not cross-checked")),
+      h("td", { "data-l": "Stock" }, h("div", { class: "sym" }, r.symbol), h("div", { class: "note" }, c.rating + " · " + fmt(c.total, 0) + "/100 · grade " + (c.grade || "-")), h("div", { class: "note " + (pc && pc.status === "VERIFIED" ? "green" : pc && pc.status === "MISMATCH" ? "red" : "") }, pc && pc.status === "VERIFIED" ? "close verified with Upstox" : pc && pc.status === "MISMATCH" ? "close does NOT match Upstox" : "close not cross-checked"), (() => { const en = eventNote(r); return h("div", { class: "note " + en.cls }, en.text); })()),
       h("td", { "data-l": "Decision" }, h("span", { class: "pill " + col }, h("b", {}, paper ? "PAPER ONLY" : dec)), paper ? h("div", { class: "note" }, "would be " + dec + " if proven") : null, fails.length ? h("ul", { class: "note" }, fails.map((f) => h("li", {}, f))) : h("div", { class: "note green" }, "clears every gate")),
       h("td", { "data-l": "Monday rules" }, dec === "SKIP" || dec === "EXPIRED" ? h("span", { class: "muted" }, "none") : h("ul", { class: "note", style: "margin:0;padding-left:16px" },
         h("li", {}, "Place nothing before 09:45."), h("li", {}, +r.current_price < +r.entry_low ? h("span", {}, h("b", {}, "Breakout entry: "), "price is ₹" + fmt(r.current_price) + ", below the zone. Use a stop-limit BUY: trigger ₹" + fmt(r.entry_low) + ", limit ₹" + fmt(r.entry_high) + ". Do not buy before price rises into the zone.") :
@@ -360,6 +365,43 @@ function clientSection(list) {
 function copyText(t, btn) {
   const done = () => { const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => { btn.textContent = o; }, 1500); };
   try { navigator.clipboard.writeText(t).then(done, () => { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e) {} a.remove(); }); } catch (e) { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e2) {} a.remove(); }
+}
+function legText(l) {
+  if (l.side === "STK") return "Hold the shares";
+  return (l.qty > 0 ? "Buy " : "Sell ") + (Math.abs(l.qty) > 1 ? Math.abs(l.qty) + " x " : "") + fmt(l.strike, 0) + " " + l.side + " @" + fmt(l.price, 2);
+}
+function strategySection() {
+  const sec_ = h("section", { class: "card", style: "border-color:var(--accent)" }), S_ = STRAT, rsx = (v) => "₹" + fmt(Math.abs(v), 0);
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Option strategies: defined risk first"), S_ && S_.as_of ? h("span", { class: "pill" }, "built " + String(S_.as_of).replace("T", " ") + " IST") : null));
+  sec_.append(h("div", { class: "banner info" }, h("b", {}, "How to read this. "), "Limited loss with unlimited profit exists only in the CONVEX family (long options, ratio backspreads), and it pays for that with a low chance of profit. Selling premium (spreads, condors, butterflies) gives a high chance of a small profit and a large loss when wrong. Short straddles and strangles can lose without limit and are never suggested. Prices are the bid and ask you would really get. Nothing here places an order, and your broker’s margin figure governs."));
+  if (!S_) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "No strategy result yet. It is built with each scan once the live Upstox feed is on.")); return sec_; }
+  if (S_.status && S_.status !== "ok") { sec_.append(h("div", { class: "banner warn" }, h("b", {}, S_.status === "needs_token" ? "NEEDS THE UPSTOX FEED: " : "UNAVAILABLE: "), S_.reason || "")); return sec_; }
+  sec_.append(h("div", { class: "note" }, "Your loss limit per trade: " + rsx((S_.limits || {}).max_loss || 0) + ". A structure FITS only if its worst case is inside that limit; otherwise the capital it would need at " + fmt((S_.limits || {}).risk_pct || 1, 0) + "% risk per trade is shown."));
+  (S_.underlyings || []).forEach((u) => {
+    const ivl = u.iv != null ? "IV " + fmt(u.iv, 1) + "%" + (u.hv != null ? " vs realised " + fmt(u.hv, 1) + "% (" + (u.vrp >= 0 ? "+" : "") + fmt(u.vrp, 1) + " pts)" : " (no price history for realised volatility)") : "IV not available";
+    const ivp = u.iv_percentile != null ? "IV percentile " + fmt(u.iv_percentile, 0) + "%" : "IV history: " + (u.iv_days || 0) + " of 30 days recorded";
+    sec_.append(h("div", { class: "row spread", style: "margin-top:12px" }, h("b", {}, u.name + " · " + fmt(u.spot, 0) + " · expiry " + u.expiry + " (" + u.dte + " days) · lot " + u.lot),
+      h("span", { class: "pill" }, u.view ? "view: " + u.view : "view: unknown (no price history), showing range structures")));
+    sec_.append(h("div", { class: "note" }, ivl + " · " + ivp + (u.expected_move != null ? " · expected move ±" + rsx(u.expected_move) + " (±" + fmt(u.expected_move_pct, 1) + "%)" : "") + (u.events_blocked ? " · RESULTS BEFORE EXPIRY: selling is blocked" : "")));
+    if (!(u.strategies || []).length) { sec_.append(h("div", { class: "note amber" }, "No structure passed the liquidity checks for " + u.name + " (every leg needs a real bid and ask, a tight gap and open interest). Outside market hours the quotes are often empty: look again during the session.")); return; }
+    const rows = (u.strategies || []).map((c) => {
+      const vcls = c.verdict.startsWith("FITS") ? "green" : c.verdict.startsWith("TOO BIG") ? "amber" : "red";
+      return h("tr", {}, h("td", {}, h("b", {}, c.label), h("div", { class: "note" }, c.category + (c.view_match ? " · matches the view" : ""))),
+        h("td", { class: "note" }, c.legs.map(legText).join(" / ")),
+        h("td", { class: "num" }, (c.net_per_lot >= 0 ? "credit " : "debit ") + rsx(c.net_per_lot)),
+        h("td", { class: "num" }, c.max_profit == null ? "Unlimited" : rsx(c.max_profit)),
+        h("td", { class: "num" }, c.max_loss == null ? "UNLIMITED" : rsx(c.max_loss)),
+        h("td", { class: "num note" }, c.breakevens.map((b, i) => fmt(b, 0) + " (" + (c.breakeven_pct[i] >= 0 ? "+" : "") + fmt(c.breakeven_pct[i], 1) + "%)").join(" · ")),
+        h("td", { class: "num" }, fmt(c.pop, 0) + "%"),
+        h("td", { class: "num" }, c.ev_hv == null ? "n/a" : (c.ev_hv >= 0 ? "+" : "−") + rsx(c.ev_hv), h("div", { class: "note" }, "if the market’s own volatility is right: " + (c.ev_iv >= 0 ? "+" : "−") + rsx(c.ev_iv))),
+        h("td", { class: "num" }, rsx(c.costs)),
+        h("td", {}, h("span", { class: "pill " + vcls }, c.verdict), c.flags && c.flags.length ? h("div", { class: "note red" }, c.flags.join("; ")) : null));
+    });
+    sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Strategy", "Legs (per share)", "At entry (lot)", "Max profit", "Max loss", "Breakevens", "Chance of profit", "Expected result after charges if volatility stays as recent", "Charges", "Verdict"].map((x) => h("th", {}, x)))), h("tbody", {}, rows))));
+  });
+  if ((S_.skipped || []).length) sec_.append(h("div", { class: "note", style: "margin-top:8px" }, "Not built: " + S_.skipped.map((x) => x.name + " (" + x.reason + ")").join("; ")));
+  sec_.append(h("div", { class: "note", style: "margin-top:8px" }, S_.note || ""));
+  return sec_;
 }
 function optionSection() {
   const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
@@ -469,6 +511,22 @@ function dkey(d) { const p = (n) => String(n).padStart(2, "0"); return d.getFull
 function tradeCalc(t) {
   const gross = (t.exit - t.fill) * t.qty, net = gross - (t.chg || 0), rps = t.plan - t.stop;
   return { gross, net, R: rps > 0 ? net / (rps * t.qty) : null, slip: t.plan > 0 ? (t.fill / t.plan - 1) * 100 : null };
+}
+function eventNote(r) {
+  const ev = r.events || [];
+  if (r.event_check !== "ok") return { cls: "amber", text: "Events not checked (NSE data unavailable): confirm this company’s results date on NSE before trading." };
+  if (!ev.length) return { cls: "muted", text: "No results or ex-date found in NSE data (not a guarantee: still check the company’s page)." };
+  const t = ev.map((e) => e.kind === "F&O BAN" ? "in the F&O ban period" : e.kind.toLowerCase() + " " + shortDate(e.date) + " (" + e.days + (e.days === 1 ? " day)" : " days)")).join("; ");
+  return { cls: ev.some((e) => e.in_window) ? "red" : "amber", text: "Events: " + t };
+}
+function ctlText(c) {
+  if (!c || !c.taken) return null;
+  return "Random-day entries with the same exits, same account: ₹" + fmt(c.end, 0) + " (" + (c.return_pct >= 0 ? "+" : "") + fmt(c.return_pct, 1) + "%). A setup has no edge of its own unless it beats this.";
+}
+function acctText(a) {
+  if (!a) return null;
+  if (!a.taken) return "Your account: no trade could be taken (" + a.skipped_slots + " skipped because it was full, " + a.skipped_size + " too big for the loss limit)";
+  return "Your account (₹" + fmt(a.start, 0) + ", max " + a.max_open + " open): ₹" + fmt(a.end, 0) + " (" + (a.return_pct >= 0 ? "+" : "") + fmt(a.return_pct, 1) + "% in " + a.years + " yrs), worst drop " + fmt(a.max_dd_pct, 1) + "%, " + a.taken + " trades taken, " + a.skipped_slots + " skipped (full), charges ₹" + fmt(a.charges, 0);
 }
 function edgeCheck(rs) {
   const n = rs.length, sg = (x) => (x >= 0 ? "+" : "") + fmt(x, 2) + "R";
@@ -640,6 +698,7 @@ function render() {
   put("equity", eqDetail);
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
   put("fno", optionSection());
+  put("fno", strategySection());
   put("fno", dataBanner(FNO_I));
   put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I, "fno_intraday") : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
@@ -663,7 +722,7 @@ function render() {
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); OPT = await getJson("options.json"); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); OPT = await getJson("options.json"); STRAT = await getJson("strategies.json"); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>
