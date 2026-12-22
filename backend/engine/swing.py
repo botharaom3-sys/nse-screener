@@ -18,9 +18,11 @@ import os
 
 import scanner as sc
 
+ENGINE_VERSION = "2026-12-22.1"      # the build step checks this, so a stale swing.py on GitHub is reported on the page
+
 WARMUP = 210            # bars needed before any signal: 200-day average plus its 20-day slope
 RANGE_ONLY = ("RANGE",)          # setups that only run when the market is sideways (a range, not a trend)
-MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL", "COIL")     # setups that need an up-trending market and relative strength
+MOMENTUM = ("BREAKOUT", "PULLBACK", "NR7", "POSITIONAL", "COIL", "BREAKOUT_T", "COIL_T")     # setups that need an up-trending market and relative strength
 SETUP_LABEL = {
     "BREAKOUT": "Breakout to a new high on heavy volume",
     "PULLBACK": "Pullback to the 20-day average in a leader",
@@ -29,6 +31,8 @@ SETUP_LABEL = {
     "COIL": "Coil: tight, quiet consolidation just below a 52-week high in a leader (pre-breakout)",
     "POSITIONAL": "Positional: 6-month high breakout in a leader (hold weeks, trail the 50-day average)",
     "RANGE": "Sideways market: bounce off the support of a proven range (target the middle of the range)",
+    "BREAKOUT_T": "Breakout, trailing exit (research variant: same entry as BREAKOUT, no fixed target, 3 x ATR trailing stop)",
+    "COIL_T": "Coil, trailing exit (research variant: same entry as COIL, no fixed target, 3 x ATR trailing stop)",
 }
 
 
@@ -453,6 +457,31 @@ SETUPS = collections.OrderedDict([("BREAKOUT", setup_breakout), ("PULLBACK", set
                                   ("NR7", setup_nr7), ("RSI2", setup_rsi2), ("POSITIONAL", setup_positional), ("COIL", setup_coil), ("RANGE", setup_range)])
 
 
+# Research variants: the SAME entries as BREAKOUT and COIL, but no fixed target. The exit is a chandelier trailing stop: 3 x the entry ATR below the
+# highest close since entry (only ever raised), or the initial stop, or a time limit. Trend-following profits come from a few large winners, and a
+# fixed 3R target cuts those off, so this tests whether letting winners run helps. They run in the BACK-TEST only (never in the live screen or the
+# journal), so no duplicate ideas appear and the original setups are untouched; the back-test and its controls then compare the two exits fairly.
+TRAIL_ATR = 3.0
+TRAIL_MAX_DAYS = 40
+
+
+def _trailing_variant(base_fn, name):
+    def fn(bars, ind, i, f, rs=None):
+        sig = base_fn(bars, ind, i, f, rs)
+        if not sig:
+            return None
+        sig = dict(sig, setup=name, exit_rule="chandelier", use_target=False, max_days=TRAIL_MAX_DAYS, trail_atr=TRAIL_ATR)
+        sig["reasons"] = list(sig["reasons"]) + ["Exit rule (research variant): trailing stop %.1f x ATR below the highest close since entry, never lowered; or the initial stop; "
+                                                  "or after %d trading days. No fixed target: winners run." % (TRAIL_ATR, TRAIL_MAX_DAYS)]
+        return sig
+    fn.__name__ = "setup_" + name.lower()
+    return fn
+
+
+RESEARCH_SETUPS = collections.OrderedDict([("BREAKOUT_T", _trailing_variant(setup_breakout, "BREAKOUT_T")), ("COIL_T", _trailing_variant(setup_coil, "COIL_T"))])
+ALL_SETUPS = collections.OrderedDict(list(SETUPS.items()) + list(RESEARCH_SETUPS.items()))      # what the back-test runs; the live screen uses SETUPS only
+
+
 # ---------------------------------------------------------------- market regime (Nifty 50)
 def regime_series(index_bars):
     """{date: True/False}: True when the index closed above its 200-day average with the 50-day above it."""
@@ -534,12 +563,17 @@ def simulate(bars, ind, sig, i, f):
     if risk <= 0:
         return {"status": "EXPIRED", "why": "entry at or below the stop"}
     base = {"entry": round(entry, 2), "entry_index": k0, "entry_date": bars[k0]["d"].isoformat(), "risk": round(risk, 4)}
+    hc = None                                      # highest close since entry, up to the PREVIOUS bar (the trailing exit never peeks at today)
     for j in range(k0, n):
         b = bars[j]
         days = j - k0 + 1
         px = why = None
-        if b["l"] <= stop:
-            px, why = (min(stop, b["o"]) if j > k0 else stop), "stop"
+        level = stop
+        if sig["exit_rule"] == "chandelier" and j > k0:
+            hc = bars[j - 1]["c"] if hc is None else max(hc, bars[j - 1]["c"])
+            level = max(stop, sc.tick(hc - sig["trail_atr"] * atr))
+        if b["l"] <= level:
+            px, why = (min(level, b["o"]) if j > k0 else level), ("stop" if level <= stop else "rule")
         elif sig["use_target"] and sig["target"] and b["h"] >= sig["target"]:
             px, why = (max(sig["target"], b["o"]) if j > k0 else sig["target"]), "target"
         elif sig["exit_rule"] == "sma5" and ind["sma5"][j] is not None and b["c"] > ind["sma5"][j]:
@@ -550,12 +584,26 @@ def simulate(bars, ind, sig, i, f):
             px, why = b["c"], "time"
         if px is not None:
             return dict(base, status="CLOSED", exit=round(px, 2), exit_index=j, exit_date=b["d"].isoformat(),
-                        reason=why, days=days, **_r_multiples(entry, px, risk, sw))
+                        reason=why, days=days, **_r_multiples(entry, px, risk, sw, f))
     return dict(base, status="OPEN", days=n - k0)
 
 
-def _r_multiples(entry, px, risk, sw):
-    cost = entry * (sw["cost_roundtrip_pct"] + 2 * sw["slippage_pct_per_side"]) / 100.0
+def effective_cost_pct(sw, f=None):
+    """Round-trip charges as a % of the trade, used by the back-test. The flat depository fee weighs far more on a small position than a fixed
+    percentage suggests (about 0.49% on a Rs 6,000 trade, against the 0.25% default), so when the full config is known the charge is worked
+    out for the position size this account actually trades, and the larger of the two is used. Slippage is added separately."""
+    pct = sw["cost_roundtrip_pct"]
+    try:
+        notional = f["capital"] * sw["max_position_pct"] / 100.0
+        if notional > 0:
+            pct = max(pct, delivery_charges(notional, notional, 1, f["delivery_charges"]) / notional * 100.0)
+    except (KeyError, TypeError, ZeroDivisionError):
+        pass
+    return pct
+
+
+def _r_multiples(entry, px, risk, sw, f=None):
+    cost = entry * (effective_cost_pct(sw, f) + 2 * sw["slippage_pct_per_side"]) / 100.0
     return {"R": round((px - entry) / risk, 3), "R_net": round((px - entry - cost) / risk, 3)}
 
 
@@ -584,6 +632,7 @@ def _control_trade(bars, ind, sig, eligible, f, rng):
         c = dict(sig, trigger=base if sig["entry_type"] == "stop" else None, stop=stop, target=target, risk=risk, atr=round(atr, 4))
         t = simulate(bars, ind, c, j, f)
         if t["status"] == "CLOSED":
+            t["plan_worst"] = sc.tick((base if sig["entry_type"] == "stop" else b["c"]) + f["swing"]["chase_atr"] * atr, up=True)
             return t
     return None
 
@@ -594,8 +643,9 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
     If `controls` is a dict it is filled with {setup: [matched control trades]} (see _control_trade)."""
     import random
     rng = random.Random(seed)
+    sw_ = f["swing"]
     raw, by_date = build_rs(bars_by_sym)
-    out = {name: [] for name in SETUPS if not only or name in only}
+    out = {name: [] for name in ALL_SETUPS if not only or name in only}
     if controls is not None:
         controls.update({name: [] for name in out})
     for sn, (sym, bars) in enumerate(bars_by_sym.items()):
@@ -606,7 +656,7 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
             s2 = [i for i in range(WARMUP, len(bars) - 1) if stage2(bars, ind, i)]
             up = [i for i in range(WARMUP, len(bars) - 1) if ind["sma200"][i] is not None and bars[i]["c"] > ind["sma200"][i]]
         for name in out:
-            fn, nxt = SETUPS[name], WARMUP
+            fn, nxt = ALL_SETUPS[name], WARMUP
             for i in range(WARMUP, len(bars) - 1):
                 if i < nxt:
                     continue
@@ -620,7 +670,8 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
                     continue
                 t = simulate(bars, ind, sig, i, f)
                 if t["status"] == "CLOSED":
-                    t.update(symbol=sym, setup=name, signal_date=d.isoformat())
+                    lo_ = sig["trigger"] if sig["entry_type"] == "stop" else bars[i]["c"]
+                    t.update(symbol=sym, setup=name, signal_date=d.isoformat(), plan_worst=sc.tick(lo_ + sw_["chase_atr"] * sig["atr"], up=True))
                     out[name].append(t)
                     nxt = t["exit_index"] + 1
                     if controls is not None:
@@ -631,6 +682,7 @@ def backtest(bars_by_sym, f, regime=None, only=None, progress=None, controls=Non
                             pool = [j for j in pool if regime.get(bars[j]["d"], True)]
                         c = _control_trade(bars, ind, sig, pool, f, rng)
                         if c:
+                            c["symbol"] = sym
                             controls[name].append(c)
                 elif t["status"] in ("OPEN", "PENDING"):
                     nxt = len(bars)
@@ -656,6 +708,89 @@ def _tdiff(a, b):
     return (ma - mb) / se if se > 0 else None
 
 
+def account_sim(trades, f, max_open=None):
+    """Replay one setup's back-test trades through THIS account instead of treating every trade in isolation. The account has limited cash, can hold only
+    `max_open` positions at once, risks at most max_loss_per_trade (sized for the worst fill, exactly like a live plan), and pays the real delivery charges
+    on the real share count (so the flat depository fee bites on small trades). A signal that arrives when the account is full, or that cannot be sized to
+    even one share inside the loss limit, is skipped and counted. Results are realised only (open positions are carried at cost), with a fixed risk per trade
+    and no compounding, so the numbers are not flattered. Ties on the same day are broken alphabetically.
+    Returns None when there is nothing to replay."""
+    sw, ch = f["swing"], f["delivery_charges"]
+    cap0, max_loss, slip = float(f["capital"]), float(f["max_loss_per_trade"]), sw["slippage_pct_per_side"] / 100.0
+    max_open = int(max_open or sw.get("max_open_positions", 3))
+    evs = sorted((t for t in trades if t.get("plan_worst") and t.get("entry_date") and t.get("exit_date")), key=lambda t: (t["entry_date"], t["symbol"]))
+    if not evs:
+        return None
+    cash, realised, peak, max_dd, max_dd_pct = cap0, cap0, cap0, 0.0, 0.0
+    open_, done, skipped_slots, skipped_size, charges, wins = [], [], 0, 0, 0.0, 0
+
+    def close_until(date_str):
+        nonlocal cash, realised, peak, max_dd, max_dd_pct, charges, wins
+        for p in sorted([p for p in open_ if date_str is None or p["exit_date"] < date_str], key=lambda p: p["exit_date"]):
+            open_.remove(p)
+            cash += p["qty"] * p["exit_px"] - p["chg"]
+            realised += p["net"]
+            charges += p["chg"]
+            wins += 1 if p["net"] > 0 else 0
+            peak = max(peak, realised)
+            if peak - realised > max_dd:
+                max_dd, max_dd_pct = peak - realised, 100.0 * (peak - realised) / peak
+
+    for t in evs:
+        close_until(t["entry_date"])                       # capital is only freed by exits on EARLIER days
+        if len(open_) >= max_open:
+            skipped_slots += 1
+            continue
+        stop = t["entry"] - t["risk"]
+        z = sc.size_position(t["plan_worst"], stop, cap0, max_loss, sw["max_position_pct"])
+        qty = min(z["shares"], int(cash // t["plan_worst"])) if z else 0
+        if qty < 1:
+            skipped_size += 1
+            continue
+        entry_px, exit_px = t["entry"] * (1 + slip), t["exit"] * (1 - slip)
+        chg = delivery_charges(entry_px, exit_px, qty, ch)
+        net = qty * (exit_px - entry_px) - chg
+        cash -= qty * entry_px
+        open_.append({"qty": qty, "exit_px": exit_px, "exit_date": t["exit_date"], "chg": chg, "net": net})
+        done.append(t)
+    close_until(None)
+    if not done:
+        return {"start": cap0, "end": cap0, "return_pct": 0.0, "taken": 0, "skipped_slots": skipped_slots, "skipped_size": skipped_size, "max_open": max_open,
+                "max_dd_rs": 0.0, "max_dd_pct": 0.0, "win_rate": None, "charges": 0.0, "years": None, "cagr_pct": None}
+    d0, d1 = datetime.date.fromisoformat(done[0]["entry_date"]), datetime.date.fromisoformat(max(t["exit_date"] for t in done))
+    years = max((d1 - d0).days / 365.25, 1e-9)
+    cagr = (100.0 * ((realised / cap0) ** (1.0 / years) - 1.0)) if realised > 0 and years >= 0.5 else None
+    return {"start": round(cap0, 2), "end": round(realised, 2), "return_pct": round(100.0 * (realised / cap0 - 1.0), 1), "cagr_pct": round(cagr, 1) if cagr is not None else None,
+            "years": round(years, 1), "max_dd_rs": round(max_dd, 0), "max_dd_pct": round(max_dd_pct, 1), "taken": len(done), "skipped_slots": skipped_slots,
+            "skipped_size": skipped_size, "win_rate": round(100.0 * wins / len(done), 1), "charges": round(charges, 0), "max_open": max_open}
+
+
+MIN_CLUSTERS = 6
+
+
+def _cluster_mean_se(trades, date_key):
+    """Mean R and its cluster-robust standard error, clustering by calendar month. Trades taken in the same month share the same market, so they are
+    not independent; treating them as independent (the plain t-test) overstates certainty, most for setups that fire on many stocks at once."""
+    n = len(trades)
+    m = sum(t["R_net"] for t in trades) / n
+    groups = {}
+    for t in trades:
+        groups[str(t.get(date_key) or "")[:7]] = groups.get(str(t.get(date_key) or "")[:7], 0.0) + (t["R_net"] - m)
+    return m, math.sqrt(sum(g * g for g in groups.values())) / n, len(groups)
+
+
+def _cluster_edge_t(trades, controls):
+    """t-statistic for mean(trades) - mean(controls) with month-clustered standard errors on both sides; None when there are too few months to trust."""
+    if not trades or not controls or len(controls) < 2:
+        return None
+    mt, st_, gt = _cluster_mean_se(trades, "signal_date")
+    mc, sc_, gc = _cluster_mean_se(controls, "entry_date")
+    if gt < MIN_CLUSTERS or gc < MIN_CLUSTERS:
+        return None
+    se = math.sqrt(st_ ** 2 + sc_ ** 2)
+    return (mt - mc) / se if se > 0 else None
+
+
 def stats(trades, controls=None):
     """Everything in R (multiples of the risk taken), net of the cost assumptions in config.
     With controls: also the edge over matched random-day trades in the same kind of trend."""
@@ -676,8 +811,9 @@ def stats(trades, controls=None):
     cr = [t["R_net"] for t in (controls or [])]
     edge = round(m - sum(cr) / len(cr), 3) if len(cr) >= 2 else None
     et = _tdiff(r, cr)
+    ect = _cluster_edge_t(trades, controls or [])
     return {"n": n, "control_n": len(cr), "control_exp_R": round(sum(cr) / len(cr), 3) if cr else None,
-            "edge_R": edge, "edge_t": round(et, 2) if et is not None else None,
+            "edge_R": edge, "edge_t": round(et, 2) if et is not None else None, "edge_t_cluster": round(ect, 2) if ect is not None else None,
             "win_pct": round(100.0 * len(wins) / n, 1), "exp_R": round(m, 3),
             "avg_win_R": round(_mean(wins), 2) if wins else 0.0, "avg_loss_R": round(_mean(losses), 2) if losses else 0.0,
             "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
@@ -702,10 +838,11 @@ MIN_YEARS_POSITIVE = 0.6      # of the years that can be judged, at least this s
 
 
 def stable_across_years(st):
-    """True when the result is not carried by one lucky year. Needs at least 3 judgeable years; with fewer the test cannot fail it."""
+    """True when the result is not carried by one lucky year. Needs at least 3 judgeable years; with fewer it cannot be shown, so it does NOT pass
+    (it used to pass by default, which let a thin history through unchecked)."""
     ys = [y for y in (st.get("by_year") or []) if y["n"] >= MIN_YEAR_TRADES]
     if len(ys) < 3:
-        return True
+        return False
     return sum(1 for y in ys if y["exp_R"] > 0) / len(ys) >= MIN_YEARS_POSITIVE
 
 
@@ -718,7 +855,7 @@ def verdict(st, f):
     if not st or st.get("n", 0) == 0:
         return "UNTESTED"
     if (st["n"] >= sw["min_trades_to_pass"] and st["exp_R"] > 0 and (st["exp_first_half"] or 0) > 0
-            and (st["exp_second_half"] or 0) > 0 and (st.get("edge_R") or 0) > 0 and (st.get("edge_t") or 0) >= sw["min_t_to_pass"]
+            and (st["exp_second_half"] or 0) > 0 and (st.get("edge_R") or 0) > 0 and ((st.get("edge_t_cluster") if st.get("edge_t_cluster") is not None else st.get("edge_t")) or 0) >= sw["min_t_to_pass"]
             and stable_across_years(st)):
         return "PASSED"
     return "TOO FEW TRADES" if st["n"] < sw["min_trades_to_pass"] else "NOT PASSED"
@@ -737,11 +874,14 @@ def delivery_charges(buy, sell, qty, ch):
     return round(brokerage + stt + exch + sebi + stamp + gst + ch["dp_per_sell"], 2)
 
 
+HOLIDAYS = set()          # ISO dates (YYYY-MM-DD) of NSE holidays; the site build fills this from free/holidays.txt
+
+
 def add_trading_days(d, n):
-    """Weekends skipped. NSE holidays are not built in, so a holiday makes the real date one day later."""
+    """Weekends and the listed NSE holidays are skipped. A holiday that is not in the list makes the real date one day later."""
     while n > 0:
         d += datetime.timedelta(days=1)
-        if d.weekday() < 5:
+        if d.weekday() < 5 and d.isoformat() not in HOLIDAYS:
             n -= 1
     return d
 
