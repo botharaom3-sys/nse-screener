@@ -36,9 +36,10 @@ def test_three_of_five_positive_years_is_stable_and_thin_years_are_ignored():
     assert sw.stable_across_years(st)                                  # 3 of 5 judgeable years (the 3-trade year is ignored)
 
 
-def test_fewer_than_three_judgeable_years_cannot_fail_the_test():
-    assert sw.stable_across_years({"by_year": [{"year": "2025", "n": 50, "exp_R": -1.0}]})
-    assert sw.stable_across_years({})
+def test_fewer_than_three_judgeable_years_cannot_pass_the_test():
+    # Changed deliberately: with fewer than 3 judgeable years stability cannot be shown, so it fails closed instead of passing by default.
+    assert not sw.stable_across_years({"by_year": [{"year": "2025", "n": 50, "exp_R": -1.0}]})
+    assert not sw.stable_across_years({})
 
 
 def test_verdict_refuses_a_pass_when_the_years_are_unstable():
