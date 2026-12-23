@@ -1,0 +1,27 @@
+name: fix-names
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rename the newest copies and start the scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          for file in free/build_site.py free/events.py free/option_strats.py free/strategy_journal.py free/backup.py free/site/index.html; do
+            base="${file%.*}"; ext="${file##*.}"
+            newest=$(ls "$base ("*").$ext" | sort -V | tail -1)
+            cp "$newest" "$file"
+            echo "$newest -> $file"
+          done
+          git config user.name fix-names
+          git config user.email fix-names@users.noreply.github.com
+          git add free
+          git diff --cached --quiet || git commit -m "Use the right file names"
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
