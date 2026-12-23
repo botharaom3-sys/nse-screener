@@ -39,7 +39,7 @@ CFG = {
 }
 
 # Charge rates for index/stock options in India. They change, so these are estimates: confirm with your broker.
-CHARGES = {"brokerage_per_order": 20.0, "stt_sell_pct": 0.10, "exch_pct": 0.03503, "sebi_pct": 0.0001, "stamp_buy_pct": 0.003, "gst_pct": 18.0}
+CHARGES = {"brokerage_per_order": 20.0, "stt_sell_pct": 0.15, "exch_pct": 0.03503, "sebi_pct": 0.0001, "stamp_buy_pct": 0.003, "gst_pct": 18.0}
 
 LABEL = {
     "bull_put_spread": "Bull put spread", "bear_call_spread": "Bear call spread", "iron_condor": "Iron condor", "iron_butterfly": "Iron butterfly",
@@ -436,6 +436,10 @@ def scan_underlying(name: str, chain_doc: Dict, contracts: Dict, today: datetime
     ivp = iv_percentile(hist.get(name, []), iv) if hist is not None and iv else None
     n_obs = len((hist or {}).get(name, []))
     blocked = [e for e in (events or []) if e.get("kind") == "RESULTS" and e.get("date") and str(e["date"]) <= exp.isoformat()]
+    banned = any(e.get("kind") == "F&O BAN" for e in (events or []))
+    unverified = any(e.get("kind") == "UNVERIFIED" for e in (events or []))
+    why = ("stock is in the F&O ban" if banned else "results before expiry" if blocked else
+           "results dates or ban list not verified, so no selling trade" if unverified else "")
     strategies = list(VIEW.get(view or "neutral", VIEW["neutral"]))
     strategies += [s for s in ("iron_condor", "iron_butterfly", "long_straddle", "long_strangle") if s not in strategies]
     strategies += ["short_strangle", "short_straddle"]                      # analysed for education only, flagged as excluded
@@ -444,16 +448,16 @@ def scan_underlying(name: str, chain_doc: Dict, contracts: Dict, today: datetime
     found = best_per_strategy(strategies, ch, hv, iv, limit, ch.spot if holds_shares else None)
     for c in found:
         c["view_match"] = c["strategy"] in VIEW.get(view or "neutral", ())
-        if blocked and c["strategy"] in SELLS_PREMIUM:
-            c["flags"].append("results on %s fall before expiry: selling premium into results is not allowed here" % blocked[0]["date"])
-            c["verdict"] = "BLOCKED: results before expiry"
+        if why and c["strategy"] in SELLS_PREMIUM:
+            c["flags"].append("results on %s fall before expiry: selling premium into results is not allowed here" % blocked[0]["date"] if blocked else why)
+            c["verdict"] = "BLOCKED: " + why
             c["fits"] = False
     found.sort(key=lambda c: (c["category"] == "UNLIMITED RISK", not c["view_match"], -c["score"]))
     move = ch.spot * iv * math.sqrt(t) if iv else None
     return {"name": name, "status": "ok", "spot": round(ch.spot, 2), "expiry": exp.isoformat(), "dte": dte, "lot": ch.lot, "view": view, "iv": None if iv is None else round(100 * iv, 1),
             "hv": None if hv is None else round(100 * hv, 1), "vrp": None if (iv is None or hv is None) else round(100 * (iv - hv), 1), "iv_percentile": None if ivp is None else round(ivp, 0),
             "iv_days": n_obs, "expected_move": None if move is None else round(move, 0), "expected_move_pct": None if move is None else round(100 * move / ch.spot, 1),
-            "events_blocked": bool(blocked), "strategies": found}
+            "events_blocked": bool(blocked), "block_reason": why, "strategies": found}
 
 
 def build(underlyings: List[Dict], get_json: Callable, tok: str, now_utc: datetime.datetime, closes_of: Callable, view_of: Callable, events_of: Callable,

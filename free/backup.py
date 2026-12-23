@@ -23,7 +23,7 @@ import sys
 import tempfile
 from typing import Callable, Dict, List, Optional
 
-FILES = ("journal.json", "backtest.json", "swing_stats.json", "alert_state.json", "iv_history.json")
+FILES = ("journal.json", "backtest.json", "swing_stats.json", "alert_state.json", "iv_history.json", "strategy_journal.json")
 BRANCH = "data-backup"
 IST = datetime.timedelta(hours=5, minutes=30)
 SHRINK_GUARD = 0.5               # do not overwrite a backed-up journal with one holding less than half as many trades
@@ -107,7 +107,7 @@ def save(data_dir: str, remote: Optional[str] = None, branch: str = BRANCH, env:
                 if os.path.exists(src):
                     notes.append("%s is not valid JSON: not backed up" % name)
                 continue
-            if name == "journal.json" and os.path.exists(dst):
+            if name in ("journal.json", "strategy_journal.json") and os.path.exists(dst):
                 old, new = trade_count(_read_json(dst)), trade_count(obj)
                 if old >= MIN_TRADES_FOR_GUARD and new < SHRINK_GUARD * old:
                     notes.append("journal.json has %d trades but the backup has %d: NOT overwritten (a fresh start after a lost cache?). Restore it before the next run." % (new, old))

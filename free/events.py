@@ -189,7 +189,7 @@ def load_events(now_utc: datetime.datetime, fetch: Optional[Callable[[str, bool]
     b = attempt("ban", lambda: parse_ban_list(fetch(BAN_URL, False)))
     if b is not None:
         ban = b["symbols"]
-        fresh = b["as_of"] is not None and 0 <= (today - b["as_of"]).days <= 4
+        fresh = b["as_of"] is not None and -4 <= (today - b["as_of"]).days <= 4
         sources["ban"] = _source("ok" if fresh else "stale", count=len(ban), as_of=b["as_of"].isoformat() if b["as_of"] else None)
         if not fresh:
             ban = []                                         # an old or undated list must not be shown as today's

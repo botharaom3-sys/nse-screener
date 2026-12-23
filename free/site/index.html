@@ -34,7 +34,8 @@ td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;te
 "use strict";
 const IST = "Asia/Kolkata";
 let META = {}, INTRA = null, SWING = null, BT = null;
-let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null, OPT = null;
+const PAGE_VERSION = "2026-12-22.1";
+let FNO_ONLY = false, FNO_I = null, FNO_S = null, JRN = null, SECT = null, TAB = null, OPT = null, STRAT = null;
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -242,6 +243,8 @@ function dataHealthPanel() {
     ["F&O swing", FNO_S ? pill(freshSwing(FNO_S, "fno_swing")) : h("span", { class: "pill old" }, "UNVERIFIED"), FNO_S ? freshSwing(FNO_S, "fno_swing").text : "no result yet"],
     ["Swing close check (Upstox)", h("span", { class: "pill " + (SWING && SWING.price_check && SWING.price_check.status === "checked" ? (SWING.price_check.MISMATCH ? "old" : "cur") : "old") }, h("b", {}, SWING && SWING.price_check && SWING.price_check.status === "checked" ? (SWING.price_check.MISMATCH ? "MISMATCH" : "CHECKED") : "NOT CHECKED")),
       SWING && SWING.price_check ? (SWING.price_check.status === "checked" ? SWING.price_check.VERIFIED + " verified, " + SWING.price_check.MISMATCH + " mismatch, " + SWING.price_check.UNVERIFIED + " not available (basis: " + SWING.price_check.basis + ")" : (SWING.price_check.reason || SWING.price_check.status)) : "no result yet"],
+    ["Installation check", h("span", { class: "pill " + (META.install ? (META.install.ok ? "cur" : "old") : "old") }, h("b", {}, META.install ? (META.install.ok ? "ALL CURRENT" : "FILES OUT OF DATE") : "NOT REPORTED")),
+      META.install ? (META.install.ok ? "page, engine and modules are version " + META.install.version + (META.install.page_version && META.install.page_version !== PAGE_VERSION ? "" : "") : META.install.problems.join(" ")) : "the build step on GitHub is older than this page: upload the newest build_site.py into the free folder"],
     ["Company events (NSE)", h("span", { class: "pill " + (SWING && SWING.event_sources && SWING.event_sources.meetings && SWING.event_sources.meetings.status === "ok" ? "cur" : "old") }, h("b", {}, SWING && SWING.event_sources && SWING.event_sources.meetings && SWING.event_sources.meetings.status === "ok" ? "CHECKED" : "NOT CHECKED")),
       SWING && SWING.event_sources ? ["ban", "meetings", "actions"].map((k) => { const s_ = (SWING.event_sources || {})[k]; return k + ": " + (s_ ? s_.status + (s_.reason ? " (" + s_.reason + ")" : s_.count != null ? " (" + s_.count + ")" : "") : "not run"); }).join("; ") : "no result yet"],
     ["Option calls", h("span", { class: "pill " + (OPT && OPT.status === "ok" ? "cur" : "old") }, h("b", {}, OPT && OPT.status === "ok" ? "BUILT" : "UNVERIFIED")), optMsg]];
@@ -365,6 +368,81 @@ function clientSection(list) {
 function copyText(t, btn) {
   const done = () => { const o = btn.textContent; btn.textContent = "Copied"; setTimeout(() => { btn.textContent = o; }, 1500); };
   try { navigator.clipboard.writeText(t).then(done, () => { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e) {} a.remove(); }); } catch (e) { const a = document.createElement("textarea"); a.value = t; document.body.append(a); a.select(); try { document.execCommand("copy"); done(); } catch (e2) {} a.remove(); }
+}
+function legText(l) {
+  if (l.side === "STK") return "Hold the shares";
+  return (l.qty > 0 ? "Buy " : "Sell ") + (Math.abs(l.qty) > 1 ? Math.abs(l.qty) + " x " : "") + fmt(l.strike, 0) + " " + l.side + " @" + fmt(l.price, 2);
+}
+function sellJournal(sec_, J) {
+  if (J && J.error) sec_.append(h("div", { class: "banner warn" }, J.error));
+  if (J && J.summary) {
+    const m = J.summary, rs = (v) => v == null ? "n/a" : "₹" + fmt(v, 0);
+    sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Selling paper journal"),
+      h("div", { class: "note" }, "Closed " + m.closed + " · won " + m.wins + " · net after charges " + rs(m.net) + " · average win " + rs(m.avg_win) + " · average loss " + rs(m.avg_loss) + " · open " + m.open + " · unresolved " + m.unresolved + (m.closed < 30 ? " · TOO FEW TRADES to judge" : "")),
+      h("div", { class: "note" }, "Exits: 50% of premium kept, cost doubled, or 7 days to expiry. Checked only when a scan runs."));
+    (J.trades || []).forEach((t) => sec_.append(h("div", { class: "note" }, t.opened + " · " + t.name + " · " + t.label + " · " + t.status + " · " + (t.pnl == null ? "no exit price yet" : rs(t.pnl)))));
+  }
+}
+function sellingSection() {
+  const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }), S_ = STRAT;
+  sec_.append(h("h2", { style: "font-size:16px" }, "F&O option SELLING: hedged only"));
+  const say = (t) => { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, t)); return sec_; };
+  if (S_) sellJournal(sec_, S_.journal);                  // the record stays visible even when today's scan is stale
+  if (!S_) return say("No result yet. It is built with each scan once the live Upstox feed is on.");
+  if (S_.status && S_.status !== "ok") return say(S_.status + ": " + (S_.reason || ""));
+  const open_ = marketState().open, age = ageMin(S_.as_of), when = String(S_.as_of).replace("T", " ");
+  const live = open_ && age != null && age <= 20;
+  sec_.append(h("div", { style: "margin:6px 0" }, h("span", { class: "pill " + (live ? "cur" : "old") }, h("b", {}, live ? "LIVE VERIFIED" : open_ ? "STALE DATA" : "MARKET CLOSED")),
+    h("span", { class: "note" }, " Upstox option prices as of " + when + " IST" + (live ? " (" + Math.round(age) + " min old)" : ""))));
+  if (open_ && !live) return say("STALE DATA: no verified signal until the next scan.");
+  if (!open_) sec_.append(h("div", { class: "banner warn" }, "These are not live prices. Do not place a trade from them."));
+  sec_.append(h("div", { class: "banner warn" }, "BUY the hedge legs first, then SELL. When closing, buy back the sold legs first. Margin is needed. Close stock options before expiry week. Built " + String(S_.as_of).replace("T", " ") + " IST."));
+  const sells = ["bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly"];
+  let n = 0;
+  (S_.underlyings || []).forEach((u) => (u.strategies || []).filter((c) => sells.includes(c.strategy) && c.view_match).forEach((c) => {
+    n++;
+    const bad = c.flags && c.flags.length, verdict = c.verdict.startsWith("BLOCKED") ? c.verdict : bad ? "DO NOT TAKE: " + c.flags.join("; ") : c.verdict;
+    sec_.append(h("div", { style: "border-top:1px solid var(--line,#243052);padding:10px 0" },
+      h("b", { style: "font-size:17px" }, u.name + " · " + c.label + " · expiry " + u.expiry),
+      h("div", {}, c.legs.slice().sort((a, b) => b.qty - a.qty).map((l) => (l.qty > 0 ? "BUY " : "SELL ") + l.strike + " " + l.side + " @ " + l.price).join("  |  ")),
+      h("div", { class: "note" }, "Lot " + c.lot + " · premium received ₹" + fmt(c.net_per_lot, 0) + " · max loss ₹" + fmt(c.max_loss, 0) + " · charges about ₹" + fmt(c.costs, 0) + " · chance of profit " + fmt(c.pop, 0) + "%"),
+      h("div", { class: "note " + (bad || !c.fits ? "amber" : "green") }, verdict)));
+  }));
+  if (!n) say("No hedged selling trade could be built in the last scan (each leg needs a real quote and open interest).");
+  return sec_;
+}
+function strategySection() {
+  const sec_ = h("section", { class: "card", style: "border-color:var(--accent)" }), S_ = STRAT, rsx = (v) => "₹" + fmt(Math.abs(v), 0);
+  sec_.append(h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, "Option strategies: defined risk first"), S_ && S_.as_of ? h("span", { class: "pill" }, "built " + String(S_.as_of).replace("T", " ") + " IST") : null));
+  sec_.append(h("div", { class: "banner info" }, h("b", {}, "How to read this. "), "Limited loss with unlimited profit exists only in the CONVEX family (long options, ratio backspreads), and it pays for that with a low chance of profit. Selling premium (spreads, condors, butterflies) gives a high chance of a small profit and a large loss when wrong. Short straddles and strangles can lose without limit and are never suggested. Prices are the bid and ask you would really get. Nothing here places an order, and your broker’s margin figure governs."));
+  if (!S_) { sec_.append(h("div", { class: "muted", style: "padding:8px 0" }, "No strategy result yet. It is built with each scan once the live Upstox feed is on.")); return sec_; }
+  if (S_.status && S_.status !== "ok") { sec_.append(h("div", { class: "banner warn" }, h("b", {}, S_.status === "needs_token" ? "NEEDS THE UPSTOX FEED: " : "UNAVAILABLE: "), S_.reason || "")); return sec_; }
+  sec_.append(h("div", { class: "note" }, "Your loss limit per trade: " + rsx((S_.limits || {}).max_loss || 0) + ". A structure FITS only if its worst case is inside that limit; otherwise the capital it would need at " + fmt((S_.limits || {}).risk_pct || 1, 0) + "% risk per trade is shown."));
+  (S_.underlyings || []).forEach((u) => {
+    const ivl = u.iv != null ? "IV " + fmt(u.iv, 1) + "%" + (u.hv != null ? " vs realised " + fmt(u.hv, 1) + "% (" + (u.vrp >= 0 ? "+" : "") + fmt(u.vrp, 1) + " pts)" : " (no price history for realised volatility)") : "IV not available";
+    const ivp = u.iv_percentile != null ? "IV percentile " + fmt(u.iv_percentile, 0) + "%" : "IV history: " + (u.iv_days || 0) + " of 30 days recorded";
+    sec_.append(h("div", { class: "row spread", style: "margin-top:12px" }, h("b", {}, u.name + " · " + fmt(u.spot, 0) + " · expiry " + u.expiry + " (" + u.dte + " days) · lot " + u.lot),
+      h("span", { class: "pill" }, u.view ? "view: " + u.view : "view: unknown (no price history), showing range structures")));
+    sec_.append(h("div", { class: "note" }, ivl + " · " + ivp + (u.expected_move != null ? " · expected move ±" + rsx(u.expected_move) + " (±" + fmt(u.expected_move_pct, 1) + "%)" : "") + (u.block_reason ? " · SELLING BLOCKED: " + u.block_reason : "")));
+    if (!(u.strategies || []).length) { sec_.append(h("div", { class: "note amber" }, "No structure passed the liquidity checks for " + u.name + " (every leg needs a real bid and ask, a tight gap and open interest). Outside market hours the quotes are often empty: look again during the session.")); return; }
+    const rows = (u.strategies || []).map((c) => {
+      const vcls = c.verdict.startsWith("FITS") ? "green" : c.verdict.startsWith("TOO BIG") ? "amber" : "red";
+      return h("tr", {}, h("td", {}, h("b", {}, c.label), h("div", { class: "note" }, c.category + (c.view_match ? " · matches the view" : ""))),
+        h("td", { class: "note" }, c.legs.map(legText).join(" / ")),
+        h("td", { class: "num" }, (c.net_per_lot >= 0 ? "credit " : "debit ") + rsx(c.net_per_lot)),
+        h("td", { class: "num" }, c.max_profit == null ? "Unlimited" : rsx(c.max_profit)),
+        h("td", { class: "num" }, c.max_loss == null ? "UNLIMITED" : rsx(c.max_loss)),
+        h("td", { class: "num note" }, c.breakevens.map((b, i) => fmt(b, 0) + " (" + (c.breakeven_pct[i] >= 0 ? "+" : "") + fmt(c.breakeven_pct[i], 1) + "%)").join(" · ")),
+        h("td", { class: "num" }, fmt(c.pop, 0) + "%"),
+        h("td", { class: "num" }, c.ev_hv == null ? "n/a" : (c.ev_hv >= 0 ? "+" : "−") + rsx(c.ev_hv), h("div", { class: "note" }, "if the market’s own volatility is right: " + (c.ev_iv >= 0 ? "+" : "−") + rsx(c.ev_iv))),
+        h("td", { class: "num" }, rsx(c.costs)),
+        h("td", {}, h("span", { class: "pill " + vcls }, c.verdict), c.flags && c.flags.length ? h("div", { class: "note red" }, c.flags.join("; ")) : null));
+    });
+    sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Strategy", "Legs (per share)", "At entry (lot)", "Max profit", "Max loss", "Breakevens", "Chance of profit", "Expected result after charges if volatility stays as recent", "Charges", "Verdict"].map((x) => h("th", {}, x)))), h("tbody", {}, rows))));
+  });
+  if ((S_.skipped || []).length) sec_.append(h("div", { class: "note", style: "margin-top:8px" }, "Not built: " + S_.skipped.map((x) => x.name + " (" + x.reason + ")").join("; ")));
+  sec_.append(h("div", { class: "note", style: "margin-top:8px" }, S_.note || ""));
+  return sec_;
 }
 function optionSection() {
   const sec_ = h("section", { class: "card", style: "border-color:var(--green)" });
@@ -661,6 +739,8 @@ function render() {
   put("equity", eqDetail);
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
   put("fno", optionSection());
+  put("fno", sellingSection());
+  put("fno", strategySection());
   put("fno", dataBanner(FNO_I));
   put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I, "fno_intraday") : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
@@ -684,7 +764,7 @@ function render() {
 }
 
 async function getJson(p) { try { const r = await fetch("data/" + p + "?t=" + Date.now()); return r.ok ? await r.json() : null; } catch { return null; } }
-async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); OPT = await getJson("options.json"); render(); }
+async function load() { [META, INTRA, SWING, BT, FNO_I, FNO_S, JRN] = await Promise.all([getJson("meta.json").then((x) => x || {}), getJson("intraday.json"), getJson("swing.json"), getJson("backtest.json"), getJson("fno_intraday.json"), getJson("fno_swing.json"), getJson("journal.json")]); SECT = await getJson("sectors.json"); OPT = await getJson("options.json"); STRAT = await getJson("strategies.json"); render(); }
 load(); setInterval(load, 5 * 60 * 1000); setInterval(render, 60 * 1000);
 </script>
 </body></html>
