@@ -9,6 +9,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import shutil
 import sys
 import traceback
@@ -27,13 +28,68 @@ import fno as fno_list                                      # noqa: E402
 import runners as runners_mod                               # noqa: E402
 import sectors as sectors_mod                               # noqa: E402
 import options_calls as options_mod                         # noqa: E402
+try:                                                          # a missing optional file must not stop the whole site: it is reported on the page instead
+    import option_strats as strat_mod                      # noqa: E402
+except ImportError:
+    strat_mod = None
 import upstox_data as upx_                                  # noqa: E402
+try:
+    import events as ev_                                   # noqa: E402
+except ImportError:
+    ev_ = None
 import best_pick                                            # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
 
 sc, run, swing = eb.sc, eb.engine_run, eb.swing
 IST = datetime.timedelta(hours=5, minutes=30)
+
+
+BUILD_VERSION = "2026-12-22.1"      # index.html and swing.py carry the same stamp; any mismatch is reported on the page
+PAGE_MARKERS = (("strategySection", "the option strategies panel"), ("edgeCheck", "the 'Is it luck?' check"), ("eventNote", "company-event notes"),
+                ("acctText", "the account replay"), ("PAGE_VERSION", "the version stamp"))
+ENGINE_NEEDS = (("account_sim", "the account replay"), ("RESEARCH_SETUPS", "the trailing-exit variants"), ("effective_cost_pct", "realistic costs"), ("ENGINE_VERSION", "the version stamp"))
+
+
+def check_install(root, here, swing_mod, strat, ev, version=BUILD_VERSION, upx=None):
+    """Is every file on GitHub current and in the right folder? Returns (problems, page_path, info). Never raises.
+    The page is looked for in free/site (the right place), then free/ and the main folder (a wrong-folder upload still works, with a note)."""
+    rel = lambda p: os.path.relpath(p, root).replace(os.sep, "/")
+    problems, scored = [], []
+    for p in (os.path.join(here, "site", "index.html"), os.path.join(here, "index.html"), os.path.join(root, "index.html")):
+        if os.path.isfile(p):
+            try:
+                t = open(p, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            m = re.search(r'PAGE_VERSION\s*=\s*"([^"]+)"', t)
+            scored.append((p, [d for k, d in PAGE_MARKERS if k not in t], m.group(1) if m else None))
+    official = os.path.join(here, "site", "index.html")
+    good = [x for x in scored if not x[1] and x[2] == version]
+    chosen = next((x for x in good if x[0] == official), None) or (good[0] if good else None) or (scored[0] if scored else None)
+    page_path = chosen[0] if chosen else official
+    if not chosen:
+        problems.append("free/site/index.html is missing. Upload the newest index.html into the free/site folder.")
+    elif chosen not in good:
+        why = ("it lacks " + ", ".join(chosen[1])) if chosen[1] else "its version is %s, not %s" % (chosen[2], version)
+        problems.append("%s is out of date (%s). Upload the newest index.html into the free/site folder." % (rel(chosen[0]), why))
+    elif chosen[0] != official:
+        problems.append("The newest index.html is at %s. It works, but move it into the free/site folder." % rel(chosen[0]))
+    missing = [d for a, d in ENGINE_NEEDS if not hasattr(swing_mod, a)]
+    if missing or getattr(swing_mod, "ENGINE_VERSION", None) != version:
+        problems.append("backend/engine/swing.py is out of date%s. Upload the newest swing.py into the backend/engine folder." % ((" (it lacks " + ", ".join(missing) + ")") if missing else ""))
+    if upx is not None and not all(hasattr(upx, a) for a in ("check_swing_doc", "verify_closes")):
+        problems.append("free/upstox_data.py is out of date (it lacks the Upstox close check). Upload the newest upstox_data.py into the free folder.")
+    if strat is None:
+        problems.append("free/option_strats.py is missing. Upload it into the free folder.")
+    if ev is None:
+        problems.append("free/events.py is missing. Upload it into the free folder.")
+    info = {"ok": not problems, "version": version, "problems": problems, "page": rel(page_path), "page_version": chosen[2] if chosen else None}
+    return problems, page_path, info
+
+
+def install_message(problems):
+    return "INSTALL CHECK: %d file(s) on GitHub are out of date or in the wrong folder. %s Fix them, then run the workflow again." % (len(problems), " ".join("(%d) %s" % (i + 1, p) for i, p in enumerate(problems)))
 
 
 def where(e):
@@ -145,6 +201,8 @@ def build_swing(settings, now, pause, symbols, evidence=None):
     doc = swing_screen.screen_loaded(bars_by, like, idx, info, now, settings, names, log, evidence=evidence or {})
     doc["source"] = "Yahoo Finance (free, unofficial)"
     upx_.check_swing_doc(doc, now, log)               # every idea's close is cross-checked with Upstox when the token works
+    if ev_ is not None:
+        ev_.annotate_doc(doc, now, log)               # results dates, ex-dates and the F&O ban list; "unavailable" is reported, never read as "clear"
     if (doc.get("price_check") or {}).get("status") == "checked":
         doc["source"] = "Yahoo Finance daily candles, closes cross-checked with Upstox"
     return doc
@@ -209,6 +267,87 @@ def build_options_doc(data_dir, now, log):
     return doc
 
 
+def _yahoo_closes(sym, now, index=False):
+    """Daily closes for realised volatility and trend (2 years); None if Yahoo will not give them. Never raises."""
+    try:
+        path = sc.index_chart_path(sym, "2y", "1d") if index else sc.chart_path(sym, "2y", "1d")
+        return [b["c"] for b in swing.daily_bars(sc.parse_chart(sc.yahoo_get(path), sym), now)]
+    except sc.ScanError:
+        return None
+
+
+def build_strategies_doc(data_dir, now, log, settings):
+    """Option strategies (defined risk first) for Nifty, Bank Nifty and up to 4 F&O stocks from today's ideas, from the live Upstox chain.
+    Never raises for data problems: the reason goes in the doc. Also grows the ATM implied-volatility history (iv_history.json) one reading per day."""
+    stamp = (now + IST).isoformat(timespec="minutes")
+    limit = float(ss.effective_max_loss(settings))
+    base = {"underlyings": [], "skipped": [], "as_of": stamp, "limits": {"max_loss": limit, "risk_pct": strat_mod.CFG["risk_pct"] if strat_mod else 1.0}, "note": ""}
+    if strat_mod is None:
+        return {**base, "status": "unavailable", "reason": "free/option_strats.py is missing on GitHub. Upload it into the free folder."}
+    tok = upx_.token()
+    if not tok:
+        return {**base, "status": "needs_token", "reason": "Option strategies need the live Upstox option chain. Add the UPSTOX_ANALYTICS_TOKEN secret."}
+
+    def rd(name):
+        try:
+            with open(os.path.join(data_dir, name), encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+    today = (now + IST).date().isoformat()
+    docs = {}
+    for kind in ("intraday", "swing"):
+        d = rd("fno_%s.json" % kind)
+        if d and d.get("status") == "ok" and not (kind == "intraday" and str(d.get("data_as_of") or "")[:10] != today):
+            docs[kind] = d
+    index_closes = {"NIFTY": _yahoo_closes("^NSEI", now, True), "BANKNIFTY": _yahoo_closes("^NSEBANK", now, True)}
+    try:
+        key_map = upx_.load_instruments()
+    except upx_.UpstoxError as e:
+        return {**base, "status": "unavailable", "reason": "%s. Option strategies are paused until it works." % str(e).rstrip(".")}
+    unders = [{"name": "NIFTY", "key": "NSE_INDEX|Nifty 50", "kind": "index"}, {"name": "BANKNIFTY", "key": "NSE_INDEX|Nifty Bank", "kind": "index"}]
+    stock_view = {}
+    for idea in options_mod.collect_ideas(docs)[:4]:
+        key = key_map.get(idea["symbol"])
+        if key:
+            unders.append({"name": idea["symbol"], "key": key, "kind": "stock"})
+            stock_view[idea["symbol"]] = "bullish" if idea["direction"] == "BUY" else "bearish"
+    cache = dict(index_closes)
+
+    def closes_of(name):
+        if name not in cache:
+            cache[name] = _yahoo_closes(name, now)
+        return cache[name]
+    if ev_ is not None and not ev_._CACHE.get("ev"):
+        ev_.annotate_doc({"recs": []}, now, log)              # an intraday-only run has not read NSE yet
+    ev = (ev_._CACHE.get("ev") if ev_ is not None else None) or {}
+    evs, sources, ban = ev.get("events") or {}, ev.get("sources") or {}, set(ev.get("ban") or [])
+    checked = all((sources.get(k) or {}).get("status") == "ok" for k in ("meetings", "ban"))
+
+    def events_of(n):
+        if n in ("NIFTY", "BANKNIFTY"):                       # an index has no results and is never banned
+            return []
+        return evs.get(n, []) + ([{"kind": "F&O BAN"}] if n in ban else []) + ([] if checked else [{"kind": "UNVERIFIED"}])
+    hist_path = os.path.join(data_dir, "iv_history.json")
+    hist = rd("iv_history.json")
+    hist = hist if isinstance(hist, dict) else {}
+    try:
+        doc = strat_mod.build(unders, upx_.get_json, tok, now, closes_of, lambda n: stock_view.get(n) or strat_mod.view_from_bars(index_closes.get(n) or []),
+                              events_of, hist, limit, log=log)
+    except upx_.UpstoxError as e:
+        return {**base, "status": "unavailable", "reason": "%s. Option strategies are paused until it works." % str(e).rstrip(".")}
+    write_json(hist, hist_path)
+    doc["status"], doc["reason"] = "ok", ""
+    try:
+        import strategy_journal
+        keys = {u["name"]: u["key"] for u in unders}
+        holidays = read_holidays(os.path.join(HERE, "holidays.txt"))
+        doc["journal"] = strategy_journal.update(data_dir, doc, keys, upx_.get_json, tok, now, {str(d) for d in holidays}, log)
+    except Exception as e:                                     # the journal must never stop the strategies from showing
+        doc["journal"] = {"error": "selling journal failed: %s: %s" % (type(e).__name__, e)}
+    return doc
+
+
 def run_fno_part(part, settings, now, pause, fno, evidence):
     """F&O stocks only, capital limits ignored, shown per lot. Never allowed to break the main scan."""
     fs, syms = fno_settings(settings), sorted(fno["symbols"])
@@ -242,6 +381,11 @@ def main(argv=None):
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
     meta.update(built_at=(now + IST).isoformat(timespec="seconds"), source="Yahoo Finance (free, delayed, unofficial)")
     errors = meta.setdefault("errors", {})
+    errors.pop("install", None)
+    install_problems, page_path, install_info = check_install(ROOT, HERE, swing, strat_mod, ev_, upx=upx_)
+    meta["install"] = install_info
+    if install_problems:
+        log(install_message(install_problems))
     symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols else None
 
     try:
@@ -250,9 +394,11 @@ def main(argv=None):
     except (ss.SettingsError, ValueError, OSError) as e:
         errors["settings"] = "Your settings file has a problem and was not used: %s" % e
         meta["last_ok"] = False
+        if install_problems:
+            errors["install"] = install_message(install_problems)
         write_json(meta, meta_path)
         log(errors["settings"])
-        shutil.copy(os.path.join(HERE, "site", "index.html"), os.path.join(args.out, "index.html"))
+        shutil.copy(page_path, os.path.join(args.out, "index.html"))
         return 0
     errors.pop("settings", None)
     swing.HOLIDAYS = set(holidays)                           # signal windows and review-by dates skip NSE holidays too
@@ -337,9 +483,20 @@ def main(argv=None):
         except Exception as e:
             errors["options"] = "option calls failed: %s: %s [at %s]" % (type(e).__name__, e, where(e))
             log(traceback.format_exc())
+    if not symbols and any(p_ in parts for p_ in ("swing", "intraday")):
+        try:                                                  # option strategies: optional, so a failure is written into its own file and never flags the whole page
+            sdoc = build_strategies_doc(data_dir, now, log, settings)
+            log("Option strategies: %s (%d underlyings, %d skipped)%s" % (sdoc.get("status"), len(sdoc.get("underlyings", [])), len(sdoc.get("skipped", [])), " - " + sdoc["reason"] if sdoc.get("reason") else ""))
+        except Exception as e:
+            sdoc = {"status": "unavailable", "reason": "option strategies failed: %s: %s" % (type(e).__name__, e), "underlyings": [], "skipped": [], "as_of": (now + IST).isoformat(timespec="minutes"),
+                    "limits": {"max_loss": 0, "risk_pct": 1.0}, "note": ""}
+            log(traceback.format_exc())
+        write_json(sdoc, os.path.join(data_dir, "strategies.json"))
     meta["last_ok"] = not errors
+    if install_problems:                                     # shown as a red banner on every tab, even by an older index.html; it does not mark the scan itself as failed
+        errors["install"] = install_message(install_problems)
     write_json(meta, meta_path)
-    shutil.copy(os.path.join(HERE, "site", "index.html"), os.path.join(args.out, "index.html"))
+    shutil.copy(page_path, os.path.join(args.out, "index.html"))
     shutil.rmtree(os.path.join(args.out, "_work"), ignore_errors=True)
     return 0
 
