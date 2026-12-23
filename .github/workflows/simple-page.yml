@@ -1,0 +1,76 @@
+name: simple-page
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the page simple, add the stop test, start the scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/patch.py <<'PY'
+          def sub(p, a, b):
+              s = open(p, encoding="utf-8").read()
+              if b in s:
+                  return
+              assert s.count(a) == 1, (p, a)
+              open(p, "w", encoding="utf-8").write(s.replace(a, b))
+
+          J = "free/strategy_journal.py"
+          sub(J, 'TARGET_AT, STOP_AT, EXIT_DTE = 0.5, 2.0, 7', 'TARGET_AT, STOP_AT, EXIT_DTE = 0.5, 2.0, 7\nTIGHT_AT = 1.5                      # shadow record: the same trades with a tighter stop, for comparison only')
+          sub(J, '"fits": c["fits"], "status": "OPEN",', '"fits": c["fits"], "tight": {"status": "OPEN", "pnl": None}, "status": "OPEN",')
+          sub(J, '            t["status"], t["closed"], t["pnl"] = "UNRESOLVED", today.isoformat(), None      # never invent an exit price\n',
+                 '            t["status"], t["closed"], t["pnl"] = "UNRESOLVED", today.isoformat(), None      # never invent an exit price\n'
+                 '            if t.get("tight", {}).get("status") == "OPEN":\n                t["tight"]["status"] = "UNRESOLVED"\n')
+          sub(J, '        if why:\n            t["status"], t["closed"] = why, today.isoformat()\n',
+                 '        if why:\n            t["status"], t["closed"] = why, today.isoformat()\n'
+                 '        s = t.get("tight")\n'
+                 '        if s and s["status"] == "OPEN":\n'
+                 '            w = "STOP" if cost >= t["credit"] * TIGHT_AT else why\n'
+                 '            if w:\n'
+                 '                s["status"], s["pnl"] = w, t["pnl"]\n')
+          sub(J, 'def update(data_dir', '''def compare(j: Dict) -> Dict:
+              """Both stops on exactly the same trades: only those where both records have closed."""
+              ex = ("TARGET", "STOP", "TIME")
+              both = [t for t in j["trades"].values() if t["status"] in ex and t.get("tight", {}).get("status") in ex]
+              res = lambda v: {"wins": sum(1 for p in v if p > 0), "net": sum(v)}
+              return {"n": len(both), "wide": res([t["pnl"] for t in both]), "tight": res([t["tight"]["pnl"] for t in both])}
+
+
+          def update(data_dir''')
+          sub(J, 'return {"summary": summary(j), ', 'return {"summary": summary(j), "compare": compare(j), ')
+          sub("free/site/index.html", '    (J.trades || []).forEach((t) => sec_.a', '''    const k = J.compare;
+              if (k) sec_.append(h("div", { class: "note" }, "Stop test on the same " + k.n + " closed trades. Stop at 2x premium: won " + k.wide.wins + ", net " + rs(k.wide.net) + ". Stop at 1.5x premium: won " + k.tight.wins + ", net " + rs(k.tight.net) + "." + (k.n < 30 ? " TOO FEW TRADES to choose." : "")));
+              (J.trades || []).forEach((t) => sec_.a''')
+
+          # simpler page: option selling sits below intraday and swing, closed until tapped
+          P = "free/site/index.html"
+          s = open(P, encoding="utf-8").read()
+          if "MORE_OPEN" not in s:
+              old = '  put("fno", sellingSection());\n  put("fno", strategySection());\n'
+              mark = '  put("journal", readinessPanel());'
+              assert s.count(old) == 1 and s.count(mark) == 1 and s.count("function render() {") == 1
+              s = s.replace(old, '')
+              s = s.replace(mark, '  const more = h("details", { class: "card" }, h("summary", { style: "font-size:16px;cursor:pointer" }, "Option SELLING (paper trade only): tap to open"), sellingSection(), strategySection());\n'
+                                  '  more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });\n  put("fno", more);\n' + mark)
+              s = s.replace("function render() {", "let MORE_OPEN = false;\nfunction render() {")
+              open(P, "w", encoding="utf-8").write(s)
+          sub(P, '''h("div", { class: "note" }, "Lot " + c.lot + " · premium received ₹" + fmt(c.net_per_lot, 0) + " · max loss ₹" + fmt(c.max_loss, 0) + " · charges about ₹" + fmt(c.costs, 0) + " · chance of profit " + fmt(c.pop, 0) + "%"),''',
+                 '''h("div", {}, "Most you can make ₹" + fmt(c.net_per_lot, 0) + " · most you can lose ₹" + fmt(c.max_loss, 0)),''')
+          sub(P, '''h("div", { class: "note " + (bad || !c.fits ? "amber" : "green") }, verdict)));''',
+                 '''h("b", { class: bad || !c.fits ? "amber" : "green" }, bad || !c.fits ? "SKIP" : "PAPER TRADE ONLY"),
+                h("div", { class: "note" }, verdict)));''')
+          PY
+          python3 /tmp/patch.py
+          python3 -m py_compile free/strategy_journal.py
+          git config user.name simple-page
+          git config user.email simple-page@users.noreply.github.com
+          git add free/strategy_journal.py free/site/index.html
+          git diff --cached --quiet || git commit -m "Simpler F&O page and stop comparison"
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
