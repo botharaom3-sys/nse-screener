@@ -380,6 +380,8 @@ function sellJournal(sec_, J) {
     sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Selling paper journal"),
       h("div", { class: "note" }, "Closed " + m.closed + " · won " + m.wins + " · net after charges " + rs(m.net) + " · average win " + rs(m.avg_win) + " · average loss " + rs(m.avg_loss) + " · open " + m.open + " · unresolved " + m.unresolved + (m.closed < 30 ? " · TOO FEW TRADES to judge" : "")),
       h("div", { class: "note" }, "Exits: 50% of premium kept, cost doubled, or 7 days to expiry. Checked only when a scan runs."));
+    const k = J.compare;
+    if (k) sec_.append(h("div", { class: "note" }, "Stop test on the same " + k.n + " closed trades. Stop at 2x premium: won " + k.wide.wins + ", net " + rs(k.wide.net) + ". Stop at 1.5x premium: won " + k.tight.wins + ", net " + rs(k.tight.net) + "." + (k.n < 30 ? " TOO FEW TRADES to choose." : "")));
     (J.trades || []).forEach((t) => sec_.append(h("div", { class: "note" }, t.opened + " · " + t.name + " · " + t.label + " · " + t.status + " · " + (t.pnl == null ? "no exit price yet" : rs(t.pnl)))));
   }
 }
@@ -405,8 +407,9 @@ function sellingSection() {
     sec_.append(h("div", { style: "border-top:1px solid var(--line,#243052);padding:10px 0" },
       h("b", { style: "font-size:17px" }, u.name + " · " + c.label + " · expiry " + u.expiry),
       h("div", {}, c.legs.slice().sort((a, b) => b.qty - a.qty).map((l) => (l.qty > 0 ? "BUY " : "SELL ") + l.strike + " " + l.side + " @ " + l.price).join("  |  ")),
-      h("div", { class: "note" }, "Lot " + c.lot + " · premium received ₹" + fmt(c.net_per_lot, 0) + " · max loss ₹" + fmt(c.max_loss, 0) + " · charges about ₹" + fmt(c.costs, 0) + " · chance of profit " + fmt(c.pop, 0) + "%"),
-      h("div", { class: "note " + (bad || !c.fits ? "amber" : "green") }, verdict)));
+      h("div", {}, "Most you can make ₹" + fmt(c.net_per_lot, 0) + " · most you can lose ₹" + fmt(c.max_loss, 0)),
+      h("b", { class: bad || !c.fits ? "amber" : "green" }, bad || !c.fits ? "SKIP" : "PAPER TRADE ONLY"),
+      h("div", { class: "note" }, verdict)));
   }));
   if (!n) say("No hedged selling trade could be built in the last scan (each leg needs a real quote and open interest).");
   return sec_;
@@ -683,6 +686,7 @@ function idxCard(name, d) {
   return h("div", { class: "card stat" }, h("div", { class: "l" }, name), h("div", { class: "row" }, h("span", { class: "v mono" }, fmt(d.last)), h("span", { class: "mono " + (d.change_pct >= 0 ? "green" : "red") }, (d.change_pct >= 0 ? "+" : "") + fmt(d.change_pct) + "%")), h("span", { class: "pill" }, h("b", { class: col }, d.direction)));
 }
 
+let MORE_OPEN = false;
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -739,8 +743,6 @@ function render() {
   put("equity", eqDetail);
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
   put("fno", optionSection());
-  put("fno", sellingSection());
-  put("fno", strategySection());
   put("fno", dataBanner(FNO_I));
   put("fno", sec("F&O intraday calls, ranked best first", FNO_I ? freshIntraday(FNO_I, "fno_intraday") : { cls: "old", text: "No F&O intraday result yet" }, fi_, ICOLS, "fno_intraday.csv", table(fi_, "i"),
     FNO_I && FNO_I.counts ? h("div", { class: "note", style: "margin:6px 0" }, FNO_I.counts.universe + " F&O stocks → " + FNO_I.counts.shortlisted + " shortlisted → " + FNO_I.counts.signals + " signals → " + FNO_I.counts.recommended + " ideas. Ideas expire after a few candles.") : null, skipped(FNO_I && FNO_I.skipped)));
@@ -748,6 +750,9 @@ function render() {
     FNO_S ? h("div", { class: "note", style: "margin:6px 0" }, "Market regime: " + FNO_S.regime + " — " + FNO_S.regime_note + (FNO_S.today_verdict ? " | " + FNO_S.today_verdict : "")) : null, skipped(FNO_S && FNO_S.skipped)));
   if (fpo.length) put("fno", sec("F&O positional calls", FNO_S ? freshSwing(FNO_S, "fno_swing") : { cls: "old", text: "" }, fpo, SCOLS, "fno_positional.csv", table(fpo, "s"), null, null));
   if (fwl.length) put("fno", sec("F&O WATCHLIST (back-test not passed: paper trade only)", FNO_S ? freshSwing(FNO_S, "fno_swing") : { cls: "old", text: "" }, fwl, SCOLS, "fno_positional_watchlist.csv", table(fwl, "s"), h("div", { class: "banner warn" }, "These meet every positional rule, but that setup has not passed its back-test, so they are NOT recommendations."), null));
+  const more = h("details", { class: "card" }, h("summary", { style: "font-size:16px;cursor:pointer" }, "Option SELLING (paper trade only): tap to open"), sellingSection(), strategySection());
+  more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });
+  put("fno", more);
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;

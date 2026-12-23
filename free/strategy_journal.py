@@ -16,6 +16,7 @@ IST = datetime.timedelta(hours=5, minutes=30)
 FILE = "strategy_journal.json"
 SELLS = ("bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly")
 TARGET_AT, STOP_AT, EXIT_DTE = 0.5, 2.0, 7
+TIGHT_AT = 1.5                      # shadow record: the same trades with a tighter stop, for comparison only
 
 
 def market_open(now_utc: datetime.datetime, holidays=()) -> bool:
@@ -49,7 +50,7 @@ def add_new(j: Dict, doc: Dict, keys: Dict, now_utc: datetime.datetime) -> None:
                 continue
             j["trades"][tid] = {"name": u["name"], "key": keys[u["name"]], "strategy": c["strategy"], "label": c["label"], "opened": today,
                                 "expiry": u["expiry"], "lot": u["lot"], "legs": c["legs"], "credit": c["net"], "max_loss": c["max_loss"],
-                                "charges": c["costs"], "fits": c["fits"], "status": "OPEN", "cost": None, "pnl": None}
+                                "charges": c["costs"], "fits": c["fits"], "tight": {"status": "OPEN", "pnl": None}, "status": "OPEN", "cost": None, "pnl": None}
 
 
 def track(j: Dict, get_json: Callable, tok: str, now_utc: datetime.datetime, log=lambda m: None, pause: float = 0.15) -> None:
@@ -61,6 +62,8 @@ def track(j: Dict, get_json: Callable, tok: str, now_utc: datetime.datetime, log
         dte = (datetime.date.fromisoformat(t["expiry"]) - today).days
         if dte < 0:
             t["status"], t["closed"], t["pnl"] = "UNRESOLVED", today.isoformat(), None      # never invent an exit price
+            if t.get("tight", {}).get("status") == "OPEN":
+                t["tight"]["status"] = "UNRESOLVED"
             continue
         k = (t["key"], t["expiry"])
         try:
@@ -79,6 +82,11 @@ def track(j: Dict, get_json: Callable, tok: str, now_utc: datetime.datetime, log
         why = "TARGET" if cost <= t["credit"] * TARGET_AT else "STOP" if cost >= t["credit"] * STOP_AT else "TIME" if dte <= EXIT_DTE else None
         if why:
             t["status"], t["closed"] = why, today.isoformat()
+        s = t.get("tight")
+        if s and s["status"] == "OPEN":
+            w = "STOP" if cost >= t["credit"] * TIGHT_AT else why
+            if w:
+                s["status"], s["pnl"] = w, t["pnl"]
 
 
 def summary(j: Dict) -> Dict:
@@ -88,6 +96,14 @@ def summary(j: Dict) -> Dict:
             "avg_loss": round(sum(losses) / len(losses)) if losses else None,
             "open": sum(1 for t in j["trades"].values() if t["status"] == "OPEN"),
             "unresolved": sum(1 for t in j["trades"].values() if t["status"] == "UNRESOLVED")}
+
+
+def compare(j: Dict) -> Dict:
+    """Both stops on exactly the same trades: only those where both records have closed."""
+    ex = ("TARGET", "STOP", "TIME")
+    both = [t for t in j["trades"].values() if t["status"] in ex and t.get("tight", {}).get("status") in ex]
+    res = lambda v: {"wins": sum(1 for p in v if p > 0), "net": sum(v)}
+    return {"n": len(both), "wide": res([t["pnl"] for t in both]), "tight": res([t["tight"]["pnl"] for t in both])}
 
 
 def update(data_dir: str, doc: Dict, keys: Dict, get_json: Callable, tok: str, now_utc: datetime.datetime, holidays=(), log=lambda m: None) -> Dict:
@@ -107,4 +123,4 @@ def update(data_dir: str, doc: Dict, keys: Dict, get_json: Callable, tok: str, n
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(j, f)
         os.replace(path + ".tmp", path)
-    return {"summary": summary(j), "trades": sorted(j["trades"].values(), key=lambda t: (t["status"] != "OPEN", t["opened"]))[:40]}
+    return {"summary": summary(j), "compare": compare(j), "trades": sorted(j["trades"].values(), key=lambda t: (t["status"] != "OPEN", t["opened"]))[:40]}
