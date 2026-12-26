@@ -1,0 +1,110 @@
+name: backtest-hedge
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/backtest-hedge*.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: |
+          cat > /tmp/tf.py <<'PY'
+          """Back-test: hold an index, or move to cash when Nifty closes a month below its 200-day average. Places no orders."""
+          import datetime as dt, gzip, json, os, sys, urllib.request
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import upstox_data as upx
+
+          CASH, SWITCH = 6.0, 0.25          # % a year earned in cash (an assumption); % cost of each move
+
+          def momentum_key():
+              with urllib.request.urlopen("https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", timeout=60) as r:
+                  rows = json.loads(gzip.decompress(r.read()))
+              for x in rows:
+                  name = ("%s %s" % (x.get("name", ""), x.get("trading_symbol", ""))).upper()
+                  if x.get("segment") == "NSE_INDEX" and "200" in name and "30" in name and "MOMENT" in name:
+                      return x["instrument_key"]
+
+          def daily(key, tok):
+              out, end = {}, dt.date.today() - dt.timedelta(days=1)
+              for a, z in (("2005-01-01", "2014-12-31"), ("2015-01-01", "2024-12-31"), ("2025-01-01", end.isoformat())):
+                  url = "%s/v3/historical-candle/%s/days/1/%s/%s" % (upx.API, upx.urllib.parse.quote(key, safe=""), z, a)
+                  try:
+                      for c in (upx.get_json(url, tok).get("data") or {}).get("candles") or []:
+                          out[dt.date.fromisoformat(c[0][:10])] = float(c[4])
+                  except upx.UpstoxAuthError:
+                      raise
+                  except upx.UpstoxError as e:
+                      print("no data %s to %s: %s" % (a, z, e))
+              return out
+
+          def signals(nifty):
+              """date -> True to hold. Decided at a month's last close, acted on one trading day later (no look-ahead)."""
+              days, hold, pending, out = sorted(nifty), None, None, {}
+              for i, d in enumerate(days):
+                  out[d] = hold
+                  if pending is not None:
+                      hold, pending = pending, None
+                  if i >= 199 and i + 1 < len(days) and days[i + 1].month != d.month:
+                      pending = nifty[d] > sum(nifty[x] for x in days[i - 199:i + 1]) / 200.0
+              return out
+
+          def run(prices, hold, part, rule):
+              days = [d for d in sorted(prices) if hold.get(d) is not None]
+              value, peak, fall, moves, inside, years = 1.0, 1.0, 0.0, 0, True, {}
+              for a, b in zip(days, days[1:]):
+                  want = hold[b] if rule else True
+                  interest = (1 + CASH / 100) ** ((b - a).days / 365.0) - 1
+                  stock = prices[b] / prices[a] - 1 if inside else interest      # position held from a to b
+                  before = value
+                  value *= 1 + part * stock + (1 - part) * interest            # split is reset daily (simplification)
+                  if want != inside:
+                      value *= 1 - part * SWITCH / 100
+                      inside, moves = want, moves + 1
+                  years[b.year] = years.get(b.year, 1.0) * value / before
+                  peak = max(peak, value)
+                  fall = min(fall, value / peak - 1)
+              span = (days[-1] - days[0]).days / 365.25
+              return (value ** (1 / span) - 1) * 100, fall * 100, (min(years.values()) - 1) * 100, moves
+
+          def table(name, prices, hold):
+              days = [d for d in sorted(prices) if hold.get(d) is not None]
+              if len(days) < 750:
+                  return "\n### %s: not enough history to test\n" % name
+              mid = days[len(days) // 2]
+              out = ["\n### %s, %s to %s" % (name, days[0], days[-1]), "| Plan | Return a year | Worst fall | Worst calendar year | Moves |", "|---|---|---|---|---|"]
+              for period, sel in (("whole", days), ("first half", [d for d in days if d <= mid]), ("second half", [d for d in days if d > mid])):
+                  p = {d: prices[d] for d in sel}
+                  for label, part, rule in (("Stay invested", 1, False), ("Cash rule", 1, True), ("Half invested", .5, False), ("Half + cash rule", .5, True)):
+                      r = run(p, hold, part, rule)
+                      out.append("| %s (%s) | %.1f%% | %.1f%% | %.1f%% | %d |" % ((label, period) + r))
+              return "\n".join(out)
+
+          def main():
+              tok = upx.token()
+              nifty = daily("NSE_INDEX|Nifty 50", tok)
+              if len(nifty) < 750:
+                  raise SystemExit("Nifty history did not load")
+              hold = signals(nifty)
+              text = "## 200-day cash rule back-test" + table("Nifty 50", nifty, hold)
+              key = momentum_key()
+              text += table("Nifty200 Momentum 30", daily(key, tok), hold) if key else "\n### Momentum index not found in Upstox data\n"
+              text += "\n\nCash assumed %.1f%% a year, %.2f%% cost per move. Price indices: no dividends, fund fees or income tax. Past results do not promise future ones." % (CASH, SWITCH)
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/tf.py
