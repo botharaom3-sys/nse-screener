@@ -162,7 +162,7 @@ def intraday_messages(doc: Optional[Dict], now_utc: datetime.datetime, ev: Optio
     mode = (doc.get("data_source") or {}).get("mode", "?")
     out = []
     for r in (doc.get("recs") or []):
-        if r.get("status") not in (None, "OK"):
+        if r.get("status") not in (None, "OK") or r.get("strict") is False:
             continue
         e = ev(r.get("strategy")) if ev else None
         if e and e["label"] == "FAILED":

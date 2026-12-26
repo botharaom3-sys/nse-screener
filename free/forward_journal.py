@@ -114,6 +114,7 @@ def _intraday_trade(r, fno_only, now_iso):
         "score": r.get("score"), "best_rank": r.get("best_rank"), "qty": r.get("shares"), "entry_planned": _round(r["entry"]), "stop": _round(r["stop"]),
         "target": _round(r["target1"]), "target2": _round(r.get("target2")), "risk_ps": _round(r.get("risk_per_share")), "flat_by": r.get("flat_by") or "15:10",
         "status": "PENDING",
+        "strict": r.get("strict"),
     }
 
 

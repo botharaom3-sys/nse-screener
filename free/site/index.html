@@ -687,6 +687,14 @@ function idxCard(name, d) {
 }
 
 let MORE_OPEN = false;
+function strictPanel(J) {
+  const all = Object.values((J && J.trades) || {}).filter((t) => t.kind === "intraday" && !t.fno_only && t.status === "CLOSED" && t.strict != null && t.R_net != null);
+  const line = (name, v) => name + ": " + v.length + " closed, " + v.filter((t) => t.R_net > 0).length + " won, net ₹" + Math.round(v.reduce((s, t) => s + t.R_net * Math.abs(t.entry - t.stop) * (t.qty || 0), 0));
+  return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "STRICT intraday: PAPER ONLY"),
+    h("div", { class: "note" }, "At most 2 calls a day. Needs Nifty in the same direction, volume 2x normal and a fresh signal. No call is normal. No entry is ever certain."),
+    h("div", { class: "note" }, line("Strict", all.filter((t) => t.strict))), h("div", { class: "note" }, line("Rejected by strict", all.filter((t) => !t.strict))),
+    h("div", { class: "note amber" }, "Judge only after 100 strict trades. Stay on paper unless both halves of them are profitable."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -694,7 +702,7 @@ function render() {
   window.__INTRA = INTRA; window.__SWING = SWING;
   const ms = marketState(), fi = freshIntraday(INTRA, "intraday"), fs = freshSwing(SWING, "swing");
   const flt = (a) => bestFirst(FNO_ONLY ? a.filter((r) => r.fno) : a);
-  const ir = flt((INTRA && INTRA.recs) || []), allSw = flt((SWING && SWING.recs) || []);
+  const ir = flt((INTRA && INTRA.recs) || []).filter((r) => r.strict !== false), allSw = flt((SWING && SWING.recs) || []);
   const irAll = ir.slice();                                  // kept for the review list; the live lists are emptied when the data cannot be verified
   if (fi.block) ir.length = 0;
   if (fs.block) allSw.length = 0;
@@ -721,6 +729,7 @@ function render() {
   const sec = (title, fresh, recs, cols, name, tbl, extra, skips) => h("section", { class: "card" }, h("div", { class: "row spread" }, h("h2", { style: "font-size:16px" }, title),
     h("div", { class: "row" }, h("span", { class: "pill " + fresh.cls }, fresh.text), recs.length ? h("button", { class: "btn", onclick: () => csv(recs.map((r) => ({ ...r, reason: (r.reasons || []).join(" | "), timeframe: r.timeframe, grade: r.research ? r.research.grade : "", stress_loss: r.research ? r.research.stress_loss : "" })), cols, name) }, "Download CSV") : null)),
     extra, recs.length ? tbl : h("div", { class: fresh.block ? "banner warn" : "muted", style: "padding:12px 0" }, fresh.block ? h("span", {}, h("b", {}, "NO VERIFIED SIGNAL. "), fresh.why) : "Nothing meets all the quality and risk filters. That is a normal answer."), skips);
+  put("intraday", strictPanel(JRN));
   put("intraday", dataBanner(INTRA));
   if (fi.block && irAll.length) put("intraday", h("details", { class: "card" }, h("summary", { style: "cursor:pointer" }, h("b", {}, "Review only: " + irAll.length + " call(s) from the last scan have expired"), " (not actionable; kept for review and in the Journal)"), table(irAll, "i")));
   put("intraday", sec("Intraday calls: equity, ranked best first", fi, ir, ICOLS, "intraday.csv", table(ir, "i"),
@@ -736,7 +745,7 @@ function render() {
     h("div", { class: "note", style: "margin:6px 0" }, "Recommended only when this setup's own back-test has PASSED and Nifty is in a clear up-trend. Exit: close below the 50-day average, the stop, or 60 trading days."), null));
   if (wr.length) eqDetail.append(sec("WATCHLIST: swing and positional ideas whose back-test has not passed (paper trade only)", fs, wr, SCOLS, "watchlist.csv", table(wr, "s"),
     h("div", { class: "banner warn" }, "These stocks meet every positional rule, but the positional setup has not passed its back-test yet, so they are NOT recommendations."), null));
-  const fi_ = bestFirst(FNO_I && FNO_I.recs ? FNO_I.recs : []), fs_ = bestFirst(FNO_S && FNO_S.recs ? FNO_S.recs : []);
+  const fi_ = bestFirst(((FNO_I && FNO_I.recs) || []).filter((r) => r.strict !== false)), fs_ = bestFirst(FNO_S && FNO_S.recs ? FNO_S.recs : []);
   const fnoIF = FNO_I ? freshIntraday(FNO_I, "fno_intraday") : null, fnoSF = FNO_S ? freshSwing(FNO_S, "fno_swing") : null;
   if (fnoIF && fnoIF.block) fi_.length = 0; if (fnoSF && fnoSF.block) fs_.length = 0;
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);

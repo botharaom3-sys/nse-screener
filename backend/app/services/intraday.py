@@ -141,6 +141,7 @@ def analyze(short: List[str], load: Callable, by_sym: Dict, names: Dict, idx: Di
                 sig["checks"]["With the Nifty trend"] = True
         if sig:
             counts["signals"] += 1
+            sig.update(rvol=(q or {}).get("rvol"), nifty_dir=(idx.get("NIFTY 50") or {}).get("direction"))
             sig.update(symbol=sym, name=names.get(sym, sym), data_as_of=last_end.isoformat(timespec="minutes"))
             signals.append(sig)
         if (n + 1) % 25 == 0:

@@ -339,7 +339,7 @@ def collect_ideas(docs: Dict[str, Dict], cfg: Dict = CFG) -> List[Dict]:
     out, seen = [], set()
     for kind in ("intraday", "swing"):
         for rec in ((docs.get(kind) or {}).get("recs") or [])[: cfg["max_ideas"]]:
-            idea = norm_idea(rec, kind)
+            idea = None if rec.get("strict") is False else norm_idea(rec, kind)
             if idea and idea["symbol"] not in seen:
                 seen.add(idea["symbol"])
                 out.append(idea)

@@ -38,6 +38,7 @@ try:
 except ImportError:
     ev_ = None
 import best_pick                                            # noqa: E402
+import strict                                             # noqa: E402
 import forward_journal as journal                         # noqa: E402
 from app import intraday_plus as ip                         # noqa: E402
 
@@ -444,6 +445,7 @@ def main(argv=None):
                     best_pick.mark(doc.get("recs", []), "intraday", settings["risk"]["max_trades_per_day"])
                     if doc.get("runners"):
                         runners_mod.tag_fno(doc["runners"].get("rows", []), fno, risk_cap)
+                    strict.apply(doc, data_dir, (now + IST).replace(tzinfo=None))
                     write_if_newer(doc, os.path.join(data_dir, "intraday.json"))
                     meta["intraday_ran_at"] = (now + IST).isoformat(timespec="minutes")
                 else:
@@ -455,6 +457,8 @@ def main(argv=None):
                 try:                                          # the F&O view: separate result file, separate error
                     fdoc = run_fno_part(part, settings, now, args.pause, fno, load_evidence(data_dir))
                     if fdoc.get("status") == "ok":
+                        if part == "intraday":
+                            strict.apply(fdoc, data_dir, (now + IST).replace(tzinfo=None))
                         write_if_newer(fdoc, os.path.join(data_dir, "fno_%s.json" % part))
                         meta["fno_%s_ran_at" % part] = (now + IST).isoformat(timespec="minutes")
                     errors.pop("fno_" + part, None)
