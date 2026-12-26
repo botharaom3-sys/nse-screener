@@ -1,0 +1,268 @@
+name: one-click
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/one-click*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add strict intraday rules and start the scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/sp.py <<'PY'
+          def sub(p, a, b, n=1):
+              s = open(p, encoding="utf-8").read()
+              if b in s:
+                  return
+              assert s.count(a) >= 1, (p, a)
+              open(p, "w", encoding="utf-8").write(s.replace(a, b, n))
+
+          open("free/strict.py", "w", encoding="utf-8").write('''"""Strict intraday gate. Rules fixed in advance, to be judged only on NEW trades. Passing is NOT a sign of a sure trade: it is a paper-test rule."""
+          import json
+          import os
+
+          MIN_RVOL = 2.0          # volume so far today at least twice normal for this time of day
+          MAX_PER_DAY = 2         # equity and F&O lists together
+          FRESH_MIN = 20          # older signals have already moved
+
+
+          def why_not(r, now_local):
+              """Empty string when the call passes."""
+              want = "BULLISH" if r.get("direction") == "BUY" else "BEARISH"
+              if r.get("nifty_dir") != want:
+                  return "Nifty is not " + want
+              if (r.get("rvol") or 0) < MIN_RVOL:
+                  return "volume is not unusually high"
+              age = (now_local - __import__("datetime").datetime.fromisoformat(r["signal_time"]).replace(tzinfo=None)).total_seconds() / 60
+              return "" if age <= FRESH_MIN else "signal is too old to enter"
+
+
+          def apply(doc, data_dir, now_local):
+              """Marks every call r["strict"]. The first decision for a signal is final, so the record cannot be improved afterwards."""
+              path = os.path.join(data_dir, "strict.json")
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      state = json.load(f)
+              except FileNotFoundError:
+                  state = {}
+              except (OSError, ValueError):
+                  for r in doc.get("recs", []):
+                      r["strict"], r["strict_why"] = False, "strict record is damaged"
+                  return doc
+              day = state.setdefault(now_local.date().isoformat(), {})
+              for r in sorted(doc.get("recs", []), key=lambda x: -(x.get("rvol") or 0)):
+                  key = "%s|%s|%s|%s" % (r.get("symbol"), r.get("strategy_code"), r.get("direction"), r.get("signal_time"))
+                  if key not in day:
+                      why = why_not(r, now_local)
+                      if not why and sum(1 for v in day.values() if not v) >= MAX_PER_DAY:
+                          why = "the two calls for today are used"
+                      day[key] = why
+                  r["strict"], r["strict_why"] = not day[key], day[key]
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump({k: state[k] for k in sorted(state)[-10:]}, f)
+              return doc
+          ''')
+          sub("backend/app/services/intraday.py", "            sig.update(symbol=sym, name=names.get(sym, sym), data_as_of=",
+              '            sig.update(rvol=(q or {}).get("rvol"), nifty_dir=(idx.get("NIFTY 50") or {}).get("direction"))\n            sig.update(symbol=sym, name=names.get(sym, sym), data_as_of=')
+          B = "free/build_site.py"
+          sub(B, '                    write_if_newer(doc, os.path.join(data_dir, "intraday.json"))\n',
+              '                    strict.apply(doc, data_dir, (now + IST).replace(tzinfo=None))\n                    write_if_newer(doc, os.path.join(data_dir, "intraday.json"))\n')
+          sub(B, '                        write_if_newer(fdoc, os.path.join(data_dir, "fno_%s.json" % part))\n',
+              '                        if part == "intraday":\n                            strict.apply(fdoc, data_dir, (now + IST).replace(tzinfo=None))\n                        write_if_newer(fdoc, os.path.join(data_dir, "fno_%s.json" % part))\n')
+          sub(B, "import forward_journal as journal ", "import strict                                             # noqa: E402\nimport forward_journal as journal ")
+          sub("free/forward_journal.py", '"status": "PENDING",\n    }\n\n\ndef add_ideas', '"status": "PENDING",\n        "strict": r.get("strict"),\n    }\n\n\ndef add_ideas')
+          sub("free/notify.py", '        if r.get("status") not in (None, "OK"):\n            continue\n', '        if r.get("status") not in (None, "OK") or r.get("strict") is False:\n            continue\n')
+          sub("free/options_calls.py", '            idea = norm_idea(rec, kind)\n', '            idea = None if rec.get("strict") is False else norm_idea(rec, kind)\n')
+          P = "free/site/index.html"
+          sub(P, "const ir = flt((INTRA && INTRA.recs) || []),", "const ir = flt((INTRA && INTRA.recs) || []).filter((r) => r.strict !== false),")
+          sub(P, "const fi_ = bestFirst(FNO_I && FNO_I.recs ? FNO_I.recs : []),", "const fi_ = bestFirst(((FNO_I && FNO_I.recs) || []).filter((r) => r.strict !== false)),")
+          sub(P, '  put("intraday", dataBanner(INTRA));\n', '  put("intraday", strictPanel(JRN));\n  put("intraday", dataBanner(INTRA));\n')
+          sub(P, "function render() {", '''function strictPanel(J) {
+            const all = Object.values((J && J.trades) || {}).filter((t) => t.kind === "intraday" && !t.fno_only && t.status === "CLOSED" && t.strict != null && t.R_net != null);
+            const line = (name, v) => name + ": " + v.length + " closed, " + v.filter((t) => t.R_net > 0).length + " won, net ₹" + Math.round(v.reduce((s, t) => s + t.R_net * Math.abs(t.entry - t.stop) * (t.qty || 0), 0));
+            return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "STRICT intraday: PAPER ONLY"),
+              h("div", { class: "note" }, "At most 2 calls a day. Needs Nifty in the same direction, volume 2x normal and a fresh signal. No call is normal. No entry is ever certain."),
+              h("div", { class: "note" }, line("Strict", all.filter((t) => t.strict))), h("div", { class: "note" }, line("Rejected by strict", all.filter((t) => !t.strict))),
+              h("div", { class: "note amber" }, "Judge only after 100 strict trades. Stay on paper unless both halves of them are profitable."));
+          }
+          function render() {''')
+          PY
+          python3 /tmp/sp.py
+          python3 -m py_compile free/strict.py free/build_site.py free/notify.py free/options_calls.py free/forward_journal.py backend/app/services/intraday.py
+          git config user.name add-strict
+          git config user.email add-strict@users.noreply.github.com
+          git add free backend/app/services/intraday.py
+          git diff --cached --quiet || git commit -m "Strict intraday rules, paper only"
+          git push
+          gh workflow disable "screener (1).yml" || echo "old duplicate not found or already off"
+          gh workflow run screener.yml --ref main -f mode=both
+  backtest:
+    needs: add
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: |
+          cat > /tmp/orb_bt.py <<'PY'
+          """One-time back-test: 5-minute opening range breakout on unusually active F&O stocks (rules of Zarattini, Barbon, Aziz 2024). Places no orders."""
+          import collections, csv, datetime as dt, math, os, sys, time
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import build_site as b
+          import scanner as sc
+          import upstox_data as upx
+
+          MONTHS, TOP, PER_DAY, PAUSE = 18, 20, 2, 1.0
+
+          def month_ranges(end, n):
+              y, m, out = end.year, end.month, []
+              for _ in range(n):
+                  first = dt.date(y, m, 1)
+                  last = dt.date(y + m // 12, m % 12 + 1, 1) - dt.timedelta(days=1)
+                  out.append((first, min(last, end)))
+                  y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+              return out[::-1]
+
+          def fetch(key, tok, a, z):
+              url = "%s/v3/historical-candle/%s/minutes/5/%s/%s" % (upx.API, upx.urllib.parse.quote(key, safe=""), z.isoformat(), a.isoformat())
+              for attempt in range(4):
+                  try:
+                      time.sleep(PAUSE)
+                      return (upx.get_json(url, tok).get("data") or {}).get("candles") or []
+                  except upx.UpstoxAuthError:
+                      raise
+                  except upx.UpstoxError:
+                      time.sleep(60 * (attempt + 1))
+              return None
+
+          def days_of(candles):
+              d = collections.defaultdict(list)
+              for c in sorted(candles, key=lambda c: c[0]):
+                  d[c[0][:10]].append((c[0][11:16], float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5])))
+              return d
+
+          def setups(sym, days):
+              """One candidate per day, using only what was known after the first candle."""
+              out, trs, vols, prev = [], [], [], None
+              for day in sorted(days):
+                  bars = days[day]
+                  first = bars[0]
+                  if len(trs) >= 14 and first[0] == "09:15" and first[1] > 20:
+                      atr, avg = sum(trs[-14:]) / 14, sum(vols[-14:]) / 14
+                      if avg > 0 and first[5] / avg >= 1.0 and first[4] != first[1] and atr > 0:
+                          out.append((day, first[5] / avg, sym, atr, bars))
+                  hi, lo = max(x[2] for x in bars), min(x[3] for x in bars)
+                  trs.append(hi - lo if prev is None else max(hi - lo, abs(hi - prev), abs(lo - prev)))
+                  vols.append(first[5])
+                  prev = bars[-1][4]
+              return out
+
+          def trade(atr, bars):
+              first = bars[0]
+              d = 1 if first[4] > first[1] else -1
+              trig, dist, entry = (first[2] if d == 1 else first[3]), 0.1 * atr, None
+              for t, o, h, l, c, v in bars[1:]:
+                  if t >= "15:10":
+                      return None if entry is None else (at, d, entry, o, dist)
+                  if entry is None:
+                      if (h >= trig) if d == 1 else (l <= trig):
+                          entry, at = (max(o, trig) if d == 1 else min(o, trig)), t
+                          if (l <= entry - dist) if d == 1 else (h >= entry + dist):     # same candle: count the stop
+                              return at, d, entry, entry - d * dist, dist
+                      continue
+                  stop = entry - d * dist
+                  if (l <= stop) if d == 1 else (h >= stop):
+                      return at, d, entry, (min(o, stop) if d == 1 else max(o, stop)), dist
+              return None if entry is None else (at, d, entry, bars[-1][4], dist)
+
+          def money(tr, cash, risk, charges, slip):
+              at, d, entry, exit_, dist = tr
+              qty = int(min(risk / dist, cash / entry))
+              if qty < 1:
+                  return None
+              buy, sell = (entry, exit_) if d == 1 else (exit_, entry)
+              gross = (sell - buy) * qty
+              cost = sc.estimate_charges(buy, sell, qty, charges) + (buy + sell) * qty * slip / 100.0
+              return {"rs": gross - cost, "gross_r": d * (exit_ - entry) / dist, "r": (gross - cost) / (dist * qty)}
+
+          def report(name, rows):
+              if not rows:
+                  return "| %s | 0 | | | | |" % name
+              n = len(rows)
+              return "| %s | %d | %.0f%% | %+.3f | %+.3f | %+.0f |" % (name, n, 100.0 * sum(x["rs"] > 0 for x in rows) / n,
+                  sum(x["gross_r"] for x in rows) / n, sum(x["r"] for x in rows) / n, sum(x["rs"] for x in rows))
+
+          def run(cands, settings, f):
+              cash, risk, slip = f["capital"] / PER_DAY, settings["risk"]["max_loss_per_trade"], settings["risk"]["slippage_pct"]
+              by_day = collections.defaultdict(list)
+              for c in cands:
+                  by_day[c[0]].append(c)
+              all_, mine, double = [], [], []
+              for day in sorted(by_day):
+                  found = []
+                  for _, rvol, sym, atr, bars in sorted(by_day[day], key=lambda c: -c[1])[:TOP]:
+                      tr = trade(atr, bars)
+                      if tr and money(tr, cash, risk, f["charges"], slip):
+                          found.append((tr[0], -rvol, sym, tr))
+                  found.sort(key=lambda x: x[:3])
+                  for i, x in enumerate(found):
+                      row = dict(money(x[3], cash, risk, f["charges"], slip), day=day)
+                      all_.append(row)
+                      if i < PER_DAY:
+                          mine.append(row)
+                          double.append(dict(money(x[3], cash, risk, f["charges"], slip * 2), day=day))
+              days = sorted({x["day"] for x in mine})
+              mid = days[len(days) // 2] if days else ""
+              h1, h2 = [x for x in mine if x["day"] < mid], [x for x in mine if x["day"] >= mid]
+              ok = len(mine) >= 200 and sum(x["rs"] for x in h1) > 0 and sum(x["rs"] for x in h2) > 0
+              lines = ["## Opening range breakout back-test", "%d trading days, %s to %s" % (len(days), days[0] if days else "-", days[-1] if days else "-"), "",
+                       "| Test | Trades | Won | Avg R before costs | Avg R after costs | Net rupees |", "|---|---|---|---|---|---|",
+                       report("Your account: 2 a day", mine), report("First half", h1), report("Second half", h2), report("Double slippage", double),
+                       report("All top-20 trades (not affordable together)", all_), "",
+                       "VERDICT: " + ("PASSED both halves. Paper trade it next; this does not promise profit." if ok else "FAILED. Do not add it to the screener."),
+                       "Limits: today's F&O list only (flatters results); assumes stop orders fill just after 09:20; shorting assumed possible."]
+              return "\n".join(lines)
+
+          def main():
+              settings = b.load_settings("free/my_settings.json")
+              f = b.ss.engine_config(settings, sc)
+              tok, keys = upx.token(), upx.load_instruments()
+              symbols = [r["symbol"] for r in csv.DictReader(open("free/fno_backup.csv")) if r["symbol"] in keys]
+              end = dt.date.today() - dt.timedelta(days=1)
+              cands, failed = [], 0
+              for i, sym in enumerate(symbols):
+                  candles = []
+                  for a, z in month_ranges(end, MONTHS):
+                      got = fetch(keys[sym], tok, a, z)
+                      if got is None:
+                          failed += 1
+                      else:
+                          candles += got
+                  cands += setups(sym, days_of(candles))
+                  if i % 10 == 0:
+                      print("%d of %d stocks, %d failed requests" % (i + 1, len(symbols), failed), flush=True)
+              text = run(cands, settings, f) + "\nStocks: %d. Failed monthly downloads: %d." % (len(symbols), failed)
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/orb_bt.py
