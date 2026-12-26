@@ -695,6 +695,37 @@ function strictPanel(J) {
     h("div", { class: "note" }, line("Strict", all.filter((t) => t.strict))), h("div", { class: "note" }, line("Rejected by strict", all.filter((t) => !t.strict))),
     h("div", { class: "note amber" }, "Judge only after 100 strict trades. Stay on paper unless both halves of them are profitable."));
 }
+const HEDGE = { spot: "", fut: "", lot: "", days: "", margin: "", div: "0", fd: "6.5", open: false };
+function hedgeCalc(v) {
+  const S = +v.spot, F = +v.fut, L = +v.lot, n = +v.days, margin = +v.margin, div = +v.div || 0;
+  if (!(S > 0 && F > 0 && L > 0 && n > 0 && margin > 0)) return null;
+  const buy = S * L, sell = F * L;
+  // delivery STT both ways, futures sell STT, stamp, exchange fees, 4 orders with GST, DP charge, 0.05% slippage
+  const costs = buy * 0.001 + sell * 0.001 + sell * 0.0005 + buy * 0.00017 + (buy + 2 * sell) * 0.00004 + 80 * 1.18 + 20 + (buy + sell) * 0.0005;
+  const net = sell - buy + div * L - costs, capital = buy + margin;
+  return { costs, net, capital, yearly: net / capital * 365 / n * 100 };
+}
+function hedgeSection() {
+  const out = h("div", { style: "margin-top:10px" });
+  const show = () => {
+    const r = hedgeCalc(HEDGE);
+    out.textContent = "";
+    if (!r) { out.append(h("div", { class: "muted" }, "Fill all the boxes from your broker to see the result.")); return; }
+    const bad = r.yearly <= +HEDGE.fd;
+    out.append(h("div", {}, "Money needed ₹" + fmt(r.capital, 0) + " · costs about ₹" + fmt(r.costs, 0) + " · net ₹" + fmt(r.net, 0) + " · " + fmt(r.yearly, 1) + "% a year before income tax"),
+      h("b", { class: bad ? "amber" : "green" }, bad ? "NOT WORTH IT: no better than your FD rate" : "Above FD rate on these prices: check both can be filled, and keep spare margin money"));
+  };
+  const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+    h("input", { type: "number", value: HEDGE[key], style: "display:block;width:100%;padding:8px", oninput: (e) => { HEDGE[key] = e.target.value; show(); } }));
+  const d = h("details", { class: "card" }, h("summary", { style: "font-size:16px;cursor:pointer" }, "Hedge checker: buy shares + sell future"),
+    h("div", { class: "banner warn" }, "This locks a small spread. It is NOT profit in every market: costs, early exit, margin calls and unfilled orders can cause a loss."),
+    box("spot", "Share price now (ask)"), box("fut", "Futures price now (bid)"), box("lot", "Lot size"), box("days", "Days to expiry"),
+    box("margin", "Futures margin from your broker (₹)"), box("div", "Dividend per share before expiry, if announced"), box("fd", "Your FD rate % to beat"), out);
+  d.open = HEDGE.open;
+  d.addEventListener("toggle", () => { HEDGE.open = d.open; });
+  show();
+  return d;
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -762,6 +793,7 @@ function render() {
   const more = h("details", { class: "card" }, h("summary", { style: "font-size:16px;cursor:pointer" }, "Option SELLING (paper trade only): tap to open"), sellingSection(), strategySection());
   more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });
   put("fno", more);
+  put("fno", hedgeSection());
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
