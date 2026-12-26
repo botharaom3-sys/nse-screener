@@ -1,0 +1,88 @@
+name: add-signal
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/add-signal*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add the HOLD or CASH signal and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/tp.py <<'PY'
+          def sub(p, a, b):
+              s = open(p, encoding="utf-8").read()
+              if b in s:
+                  return
+              assert s.count(a) == 1, (p, a)
+              open(p, "w", encoding="utf-8").write(s.replace(a, b))
+
+          open("free/trend.py", "w", encoding="utf-8").write('''"""Paper-only HOLD or CASH signal: Nifty 50 month-end close against its 200-day average. Says nothing about which stock to buy."""
+          import datetime
+          import json
+          import os
+
+          import upstox_data as upx
+
+
+          def decide(closes, today):
+              """closes: {date: close}. Uses the last finished month-end only."""
+              days = sorted(closes)
+              if len(days) < 200 or (today - days[-1]).days > 5:
+                  return {"signal": "NO SIGNAL", "reason": "Nifty history is missing or old"}
+              for i in range(len(days) - 1, 198, -1):
+                  following = days[i + 1] if i + 1 < len(days) else today
+                  if (following.year, following.month) != (days[i].year, days[i].month):
+                      average = sum(closes[d] for d in days[i - 199:i + 1]) / 200.0
+                      return {"signal": "HOLD" if closes[days[i]] > average else "CASH", "date": days[i].isoformat(),
+                              "close": round(closes[days[i]]), "average": round(average)}
+              return {"signal": "NO SIGNAL", "reason": "no finished month to judge"}
+
+
+          def update(data_dir, today):
+              url = "%s/v3/historical-candle/%s/days/1/%s/%s" % (upx.API, upx.urllib.parse.quote("NSE_INDEX|Nifty 50", safe=""),
+                                                                today.isoformat(), (today - datetime.timedelta(days=600)).isoformat())
+              rows = (upx.get_json(url, upx.token()).get("data") or {}).get("candles") or []
+              doc = decide({datetime.date.fromisoformat(c[0][:10]): float(c[4]) for c in rows}, today)
+              with open(os.path.join(data_dir, "trend.json"), "w", encoding="utf-8") as f:
+                  json.dump(doc, f)
+              return "trend signal: " + doc["signal"]
+          ''')
+          sub("free/build_site.py", "    if not symbols:\n        try:                                                  # automatic forward-test journal",
+              '''    if not symbols:
+                  try:                                                  # paper-only HOLD / CASH signal
+                      import trend
+                      log(trend.update(data_dir, (now + IST).date()))
+                  except Exception as e:
+                      log("trend signal failed: %s: %s" % (type(e).__name__, e))
+                  try:                                                  # automatic forward-test journal''')
+          P = "free/site/index.html"
+          sub(P, "function render() {", '''let TREND = null, TREND_ASKED = false;
+          function trendPanel() {
+            if (!TREND_ASKED) { TREND_ASKED = true; fetch("data/trend.json").then((r) => (r.ok ? r.json() : null)).then((d) => { TREND = d; if (d) render(); }).catch(() => {}); }
+            const t = TREND, ok = t && (t.signal === "HOLD" || t.signal === "CASH");
+            return h("section", { class: "card" }, h("h2", { style: "font-size:16px" }, "Momentum investing: PAPER ONLY"),
+              h("b", { class: ok && t.signal === "HOLD" ? "green" : "amber", style: "font-size:24px" }, ok ? t.signal : "NO SIGNAL"),
+              h("div", { class: "note" }, ok ? "Nifty " + t.close + " vs 200-day average " + t.average + " on " + t.date + ". Changes only at a month end; act the next trading day." : (t && t.reason) || "Waiting for the next scan."),
+              h("div", { class: "note" }, "For a momentum index fund, not single stocks. Back-test 2005-2026 (Momentum 30): worst fall 47% with this rule, 68% without. It can still lose, and can earn less."));
+          }
+          function render() {''')
+          sub(P, '  put("journal", readinessPanel());', '  put("equity", trendPanel());\n  put("journal", readinessPanel());')
+          PY
+          python3 /tmp/tp.py
+          python3 -m py_compile free/trend.py free/build_site.py
+          git config user.name add-signal
+          git config user.email add-signal@users.noreply.github.com
+          git add free/trend.py free/build_site.py free/site/index.html
+          git diff --cached --quiet || git commit -m "Add paper-only HOLD or CASH signal"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
