@@ -726,6 +726,15 @@ function hedgeSection() {
   show();
   return d;
 }
+let TREND = null, TREND_ASKED = false;
+function trendPanel() {
+  if (!TREND_ASKED) { TREND_ASKED = true; fetch("data/trend.json").then((r) => (r.ok ? r.json() : null)).then((d) => { TREND = d; if (d) render(); }).catch(() => {}); }
+  const t = TREND, ok = t && (t.signal === "HOLD" || t.signal === "CASH");
+  return h("section", { class: "card" }, h("h2", { style: "font-size:16px" }, "Momentum investing: PAPER ONLY"),
+    h("b", { class: ok && t.signal === "HOLD" ? "green" : "amber", style: "font-size:24px" }, ok ? t.signal : "NO SIGNAL"),
+    h("div", { class: "note" }, ok ? "Nifty " + t.close + " vs 200-day average " + t.average + " on " + t.date + ". Changes only at a month end; act the next trading day." : (t && t.reason) || "Waiting for the next scan."),
+    h("div", { class: "note" }, "For a momentum index fund, not single stocks. Back-test 2005-2026 (Momentum 30): worst fall 47% with this rule, 68% without. It can still lose, and can earn less."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -794,6 +803,7 @@ function render() {
   more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });
   put("fno", more);
   put("fno", hedgeSection());
+  put("equity", trendPanel());
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;

@@ -471,6 +471,11 @@ def main(argv=None):
             errors[part] = "%s scan failed: %s" % (part, text if isinstance(e, sc.ScanError) else "%s: %s [at %s]" % (type(e).__name__, text, where(e)))
             log(traceback.format_exc())
     if not symbols:
+        try:                                                  # paper-only HOLD / CASH signal
+            import trend
+            log(trend.update(data_dir, (now + IST).date()))
+        except Exception as e:
+            log("trend signal failed: %s: %s" % (type(e).__name__, e))
         try:                                                  # automatic forward-test journal: log ideas, replay old ones
             log(journal.update(data_dir, now, settings, ss.engine_config(settings, sc), sc, swing, ip, args.pause, log))
             errors.pop("journal", None)
