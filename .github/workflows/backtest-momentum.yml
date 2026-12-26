@@ -1,0 +1,173 @@
+name: backtest-momentum
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/backtest-momentum*.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: |
+          cat > /tmp/mo.py <<'PY'
+          """Back-test of momentum stock picking on today's F&O list. Signals use a day's close and are traded at the NEXT day's close. No orders."""
+          import csv, datetime as dt, gzip, json, math, os, sys, time, urllib.request
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import upstox_data as upx
+
+          HOLD_N, KEEP_N, COST, CASH, JUMP = 5, 10, 0.0015, 0.06, 0.35
+
+          def daily(key, tok):
+              out, end = {}, dt.date.today() - dt.timedelta(days=1)
+              for a, z in (("2015-01-01", "2024-12-31"), ("2025-01-01", end.isoformat())):
+                  url = "%s/v3/historical-candle/%s/days/1/%s/%s" % (upx.API, upx.urllib.parse.quote(key, safe=""), z, a)
+                  for attempt in range(3):
+                      try:
+                          time.sleep(0.5)
+                          for c in (upx.get_json(url, tok).get("data") or {}).get("candles") or []:
+                              out[dt.date.fromisoformat(c[0][:10])] = float(c[4])
+                          break
+                      except upx.UpstoxAuthError:
+                          raise
+                      except upx.UpstoxError as e:
+                          print("retry %s: %s" % (key, e)); time.sleep(30)
+              return out
+
+          def score(series, i):
+              """Average of 6 and 12 month returns divided by yearly volatility. None without clean history."""
+              if i < 252:
+                  return None
+              w = series[i - 252:i + 1]
+              if None in w:
+                  return None
+              r = [b / a - 1 for a, b in zip(w, w[1:])]
+              if max(map(abs, r)) > JUMP:                                  # probably an unadjusted split or bonus
+                  return None
+              mean = sum(r) / len(r)
+              vol = math.sqrt(sum((x - mean) ** 2 for x in r) / len(r) * 252)
+              return ((w[-1] / w[-127] - 1) + (w[-1] / w[0] - 1)) / 2 / vol if vol > 0 else None
+
+          def market_hold(nifty, days):
+              hold, out = True, []
+              for i, d in enumerate(days):
+                  if i >= 199 and i + 1 < len(days) and days[i + 1].month != d.month:
+                      hold = nifty[d] > sum(nifty[x] for x in days[i - 199:i + 1]) / 200.0
+                  out.append(hold)
+              return out
+
+          def targets(px, ranks, days, mode, market):
+              """For each day: the set of stocks wanted after that day's close."""
+              held, out = [], []
+              for i, d in enumerate(days):
+                  ranked = ranks[i]
+                  if mode == "daily":                       # the person's rule: top momentum AND up on yesterday
+                      held = [s for s in ranked[:KEEP_N] if px[s][i - 1] and px[s][i] > px[s][i - 1]][:HOLD_N] if i else []
+                  elif i + 1 < len(days) and days[i + 1].month != d.month and ranked:
+                      held = [s for s in held if s in ranked[:KEEP_N]]
+                      held += [s for s in ranked if s not in held][:HOLD_N - len(held)]
+                  out.append(set(held) if market is None or market[i] else set())
+              return out
+
+          def simulate(px, days, want, start):
+              value, weights, curve, turned = 1.0, {}, [], 0.0
+              for i in range(start, len(days)):
+                  ret = 0.0
+                  for s, w in weights.items():
+                      a, b = px[s][i - 1], px[s][i]
+                      r = b / a - 1 if a and b else 0.0
+                      ret += w * (0.0 if abs(r) > JUMP else r)
+                  if not weights:
+                      ret = (1 + CASH) ** ((days[i] - days[i - 1]).days / 365.0) - 1
+                  value *= 1 + ret
+                  new = want[i - 1]                                        # decided yesterday, traded at today's close
+                  nw = {s: 1.0 / HOLD_N for s in new}
+                  if set(nw) != set(weights):
+                      t = sum(abs(nw.get(s, 0) - weights.get(s, 0)) for s in set(nw) | set(weights))
+                      value *= 1 - t * COST
+                      turned += t
+                      weights = nw
+                  curve.append((days[i], value))
+              return curve, turned
+
+          def stats(curve):
+              peak, fall, years, prev = curve[0][1], 0.0, {}, curve[0][1]
+              for d, v in curve:
+                  peak = max(peak, v); fall = min(fall, v / peak - 1)
+                  years[d.year] = years.get(d.year, 1.0) * v / prev; prev = v
+              span = (curve[-1][0] - curve[0][0]).days / 365.25
+              return ((curve[-1][1] / curve[0][1]) ** (1 / span) - 1) * 100, fall * 100, (min(years.values()) - 1) * 100
+
+          def report(px, days, nifty, index):
+              ranks = []
+              for i in range(len(days)):
+                  sc = [(score(px[s], i), s) for s in px]
+                  ranks.append([s for v, s in sorted([x for x in sc if x[0] is not None and x[0] > 0], reverse=True)])
+              market = market_hold(nifty, days)
+              start = next(i for i, r in enumerate(ranks) if r) + 25
+              mid = start + (len(days) - start) // 2
+              plans = [("Your rule: momentum + up on yesterday", "daily", None), ("Your rule + HOLD/CASH", "daily", market),
+                       ("Monthly top 5", "month", None), ("Monthly top 5 + HOLD/CASH", "month", market)]
+              lines = ["## Momentum stock back-test, %s to %s" % (days[start], days[-1]), "",
+                       "| Plan | Period | Return a year | Worst fall | Worst year | Trading a year |", "|---|---|---|---|---|---|"]
+              wins = {}
+              halves = (("whole", start, len(days)), ("first half", start, mid), ("second half", mid, len(days)))
+              base = {}
+              for name, series in (("Nifty 50 (just hold)", nifty), ("Momentum 30 index (just hold)", index)):
+                  for label, a, z in halves:
+                      pts = [(d, series[d]) for d in days[a:z] if d in series]
+                      if len(pts) > 250:
+                          base[(name, label)] = r = stats(pts)
+                          lines.append("| %s | %s | %.1f%% | %.1f%% | %.1f%% | 0x |" % ((name, label) + r))
+              for name, mode, m in plans:
+                  want = targets(px, ranks, days, mode, m)
+                  for label, a, z in halves:
+                      curve, turned = simulate(px, days[:z], want, a)
+                      r = stats(curve)
+                      span = (curve[-1][0] - curve[0][0]).days / 365.25
+                      lines.append("| %s | %s | %.1f%% | %.1f%% | %.1f%% | %.0fx |" % ((name, label) + r + (turned / span,)))
+                      ref = base.get(("Momentum 30 index (just hold)", label))
+                      if label != "whole":
+                          wins.setdefault(name, []).append(bool(ref) and r[0] > ref[0])
+              passed = [n for n, w in wins.items() if all(w)]
+              lines += ["", "VERDICT: " + ("Beat the Momentum 30 index in both halves: " + ", ".join(passed) if passed else "No plan beat the Momentum 30 index in both halves. Do not add stock picks."),
+                        "Cost %.2f%% per side. No income tax (short-term tax would cut returns further). Uses TODAY'S F&O list, so results look BETTER than reality." % (COST * 100)]
+              return "\n".join(lines)
+
+          def main():
+              tok, keys = upx.token(), upx.load_instruments()
+              nifty = daily("NSE_INDEX|Nifty 50", tok)
+              if len(nifty) < 750:
+                  raise SystemExit("Nifty history did not load")
+              days = sorted(nifty)
+              index = {}
+              with urllib.request.urlopen("https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", timeout=60) as r:
+                  for x in json.loads(gzip.decompress(r.read())):
+                      name = ("%s %s" % (x.get("name", ""), x.get("trading_symbol", ""))).upper()
+                      if x.get("segment") == "NSE_INDEX" and "200" in name and "30" in name and "MOMENT" in name:
+                          index = daily(x["instrument_key"], tok)
+                          break
+              px = {}
+              for row in csv.DictReader(open("free/fno_backup.csv")):
+                  if row["symbol"] in keys:
+                      h = daily(keys[row["symbol"]], tok)
+                      px[row["symbol"]] = [h.get(d) for d in days]
+              text = report(px, days, nifty, index) + "\nStocks: %d." % len(px)
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/mo.py
