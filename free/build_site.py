@@ -476,6 +476,11 @@ def main(argv=None):
             log(trend.update(data_dir, (now + IST).date()))
         except Exception as e:
             log("trend signal failed: %s: %s" % (type(e).__name__, e))
+        try:                                                  # paper-only monthly momentum list
+            import momentum
+            log(momentum.update(data_dir, (now + IST).date(), upx_.load_instruments()))
+        except Exception as e:
+            log("momentum list failed: %s: %s" % (type(e).__name__, e))
         try:                                                  # automatic forward-test journal: log ideas, replay old ones
             log(journal.update(data_dir, now, settings, ss.engine_config(settings, sc), sc, swing, ip, args.pause, log))
             errors.pop("journal", None)

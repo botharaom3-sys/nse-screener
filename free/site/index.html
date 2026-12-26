@@ -735,6 +735,21 @@ function trendPanel() {
     h("div", { class: "note" }, ok ? "Nifty " + t.close + " vs 200-day average " + t.average + " on " + t.date + ". Changes only at a month end; act the next trading day." : (t && t.reason) || "Waiting for the next scan."),
     h("div", { class: "note" }, "For a momentum index fund, not single stocks. Back-test 2005-2026 (Momentum 30): worst fall 47% with this rule, 68% without. It can still lose, and can earn less."));
 }
+let MOMO = null, MOMO_ASKED = false;
+function momoPanel() {
+  if (!MOMO_ASKED) { MOMO_ASKED = true; fetch("data/momentum.json").then((r) => (r.ok ? r.json() : null)).then((d) => { MOMO = d; if (d) render(); }).catch(() => {}); }
+  const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Monthly top 5 momentum: PAPER ONLY, not a buy call"));
+  const list = (MOMO && MOMO.periods) || [], p = list[list.length - 1];
+  if (!p) { sec_.append(h("div", { class: "note" }, "Waiting for the next scan.")); return sec_; }
+  const pct = (a, b) => (b / a - 1) * 100, avg = (q) => (q.stocks.length ? q.stocks.reduce((s, x) => s + pct(x.entry, x.last), 0) / q.stocks.length : 0);
+  sec_.append(h("div", { class: "note" }, "List of month end " + p.month_end + " · record from " + p.start + " · prices to " + p.as_of));
+  if (p.signal === "CASH") sec_.append(h("b", { class: "amber" }, "CASH: hold no stocks this month"));
+  p.stocks.forEach((x, i) => sec_.append(h("div", {}, (i + 1) + ". " + x.symbol + " · start " + fmt(x.entry, 2) + " · now " + fmt(x.last, 2) + " · " + fmt(pct(x.entry, x.last), 1) + "%")));
+  sec_.append(h("h2", { style: "font-size:14px;margin-top:10px" }, "Paper record, before costs and tax"));
+  list.slice().reverse().forEach((q) => sec_.append(h("div", { class: "note" }, q.start + " to " + q.as_of + " · list " + fmt(avg(q), 1) + "% · Nifty " + fmt(pct(q.nifty_entry, q.nifty_last), 1) + "%")));
+  sec_.append(h("div", { class: "note amber" }, "The back-test was flattered by using today's stock list. Changes only at a month end. Track 6 to 12 months before trusting it."));
+  return sec_;
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -804,6 +819,7 @@ function render() {
   put("fno", more);
   put("fno", hedgeSection());
   put("equity", trendPanel());
+  put("equity", momoPanel());
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
