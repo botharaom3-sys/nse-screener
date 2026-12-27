@@ -750,6 +750,23 @@ function momoPanel() {
   sec_.append(h("div", { class: "note amber" }, "The back-test was flattered by using today's stock list. Changes only at a month end. Track 6 to 12 months before trusting it."));
   return sec_;
 }
+function scorePanel(J) {
+  const all = Object.values((J && J.trades) || {}).filter((t) => t.status === "CLOSED" && t.R_net != null && !t.fno_only);
+  const row = (name, v, note) => {
+    const x = v.slice().sort((a, b) => String(a.signal_date).localeCompare(String(b.signal_date))), mid = Math.floor(x.length / 2);
+    const rupees = (q) => q.reduce((s, t) => s + t.R_net * Math.abs(t.entry - t.stop) * (t.qty || 0), 0);
+    const ready = x.length >= 100 && rupees(x.slice(0, mid)) > 0 && rupees(x.slice(mid)) > 0;
+    return h("div", { style: "border-top:1px solid var(--line,#243052);padding:8px 0" },
+      h("b", {}, name + " "), h("b", { class: ready ? "green" : "amber" }, ready ? "REVIEW FOR A SMALL REAL TEST" : "PAPER ONLY"),
+      h("div", { class: "note" }, x.length + " closed, " + x.filter((t) => t.R_net > 0).length + " won, net ₹" + Math.round(rupees(x)) + " after estimated costs. " + note));
+  };
+  return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Scorecard: what has earned real money? Check this first"),
+    row("Intraday strict", all.filter((t) => t.kind === "intraday" && t.strict === true), "The opening range back-test FAILED."),
+    row("Swing, actionable calls", all.filter((t) => t.kind === "swing" && t.group === "swing"), "5-year back-test of all setups lost in its second half."),
+    h("div", { class: "note" }, "Momentum list: paper for 6 to 12 months. Option selling: paper only. HOLD/CASH reduced falls in its back-test; it does not promise profit."),
+    h("div", { class: "note amber", style: "margin-top:8px" }, "Rules: no real money for a PAPER ONLY line. Never risk more than your limit, never move a stop lower, never borrow. If real losses reach 10% of your capital, stop and review."),
+    h("div", { class: "note" }, "A line turns green only with 100 or more closed trades and a gain in both halves. Green means review it, not that profit is sure."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -820,6 +837,7 @@ function render() {
   put("fno", hedgeSection());
   put("equity", trendPanel());
   put("equity", momoPanel());
+  put("journal", scorePanel(JRN));
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;

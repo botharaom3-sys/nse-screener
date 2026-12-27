@@ -3,4 +3,13 @@
 2026-12-25
 # NSE had not published its 2027 list on 17 Dec 2026. 26 Jan is Republic Day, a fixed national holiday; confirm it when the NSE circular is out.
 2027-01-26
-# Add the rest of the 2027 list from nseindia.com once it is published (festival dates move every year).
+# 2027 list from NSE circular NSE/CMTR/78111 dated 22 Dec 2026
+2027-03-10
+2027-03-22
+2027-03-26
+2027-04-14
+2027-04-15
+2027-04-19
+2027-05-17
+2027-06-16
+2027-10-29
