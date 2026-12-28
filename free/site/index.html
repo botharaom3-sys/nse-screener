@@ -786,6 +786,21 @@ function crashPanel() {
     box("capital", "Your trading capital (₹)"), box("held", "Value of shares you hold overnight (₹)"), out,
     h("div", { class: "note", style: "margin-top:8px" }, "Rules: at most 25% in one stock and 50% in all stocks. No borrowed money, no margin (MTF) holding, no unhedged selling. Emergency money stays outside the market. After a 10% fall in your capital, stop new buying and review."));
 }
+let HCALL = null, HCALL_ASKED = false;
+function hedgeCallPanel() {
+  if (!HCALL_ASKED) { HCALL_ASKED = true; fetch("data/hedgecall.json").then((r) => (r.ok ? r.json() : null)).then((d) => { HCALL = d; if (d) render(); }).catch(() => {}); }
+  const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Nifty futures hedge call: PAPER ONLY"));
+  const d = HCALL, q = d && d.quote, t = (d && d.trend) || {}, o = d && d.open;
+  if (!d || !(d.signal === "HOLD" || d.signal === "CASH")) { sec_.append(h("div", { class: "note" }, "NO SIGNAL yet. Waiting for a scan.")); return sec_; }
+  const call = o ? "HEDGE ON: SOLD " + o.symbol + " at " + fmt(o.sell, 1) + " on " + o.opened : d.signal === "CASH" ? "CASH signal: SELL at the next market-hours scan" : "NO HEDGE: do not sell futures";
+  sec_.append(h("b", { class: o ? "amber" : "green", style: "font-size:18px" }, call));
+  if (o) sec_.append(h("div", {}, "Now " + fmt(o.now, 1) + " · paper result ₹" + fmt((o.sell - o.now) * o.lot, 0) + " before costs · lot " + o.lot + " · BUY BACK only after a month-end HOLD."));
+  if (q) sec_.append(h("div", { class: "note" }, q.symbol + " " + fmt(q.price, 1) + " at " + q.time + " · one lot is worth ₹" + fmt(q.price * q.lot, 0)));
+  sec_.append(h("div", { class: "note" }, "Rule: Nifty " + t.close + " against its 200-day average " + t.average + " on " + t.date + ". Changes only at a month end. No stop or target."));
+  (d.closed || []).slice(-6).reverse().forEach((c) => sec_.append(h("div", { class: "note" }, c.symbol + ": sold " + fmt(c.sell, 1) + ", bought " + fmt(c.buy, 1) + " (" + c.why + "), ₹" + fmt(c.pnl, 0) + " after estimated costs")));
+  sec_.append(h("div", { class: "note amber" }, "A short future loses without limit if Nifty rises. The futures form is not back-tested. Real use needs shares worth about one lot."));
+  return sec_;
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -854,6 +869,7 @@ function render() {
   more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });
   put("fno", more);
   put("fno", hedgeSection());
+  put("fno", hedgeCallPanel());
   put("equity", trendPanel());
   put("equity", momoPanel());
   put("journal", scorePanel(JRN));

@@ -476,6 +476,12 @@ def main(argv=None):
             log(trend.update(data_dir, (now + IST).date()))
         except Exception as e:
             log("trend signal failed: %s: %s" % (type(e).__name__, e))
+        try:                                                  # paper Nifty futures hedge call
+            import hedgecall
+            holidays = {str(d) for d in read_holidays(os.path.join(HERE, "holidays.txt"))}
+            log(hedgecall.update(data_dir, now, holidays))
+        except Exception as e:
+            log("hedge call failed: %s: %s" % (type(e).__name__, e))
         try:                                                  # paper-only monthly momentum list
             import momentum
             log(momentum.update(data_dir, (now + IST).date(), upx_.load_instruments()))

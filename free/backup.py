@@ -23,7 +23,7 @@ import sys
 import tempfile
 from typing import Callable, Dict, List, Optional
 
-FILES = ("journal.json", "backtest.json", "swing_stats.json", "alert_state.json", "iv_history.json", "momentum.json", "strategy_journal.json")
+FILES = ("journal.json", "backtest.json", "swing_stats.json", "alert_state.json", "iv_history.json", "momentum.json", "hedgecall.json", "strategy_journal.json")
 BRANCH = "data-backup"
 IST = datetime.timedelta(hours=5, minutes=30)
 SHRINK_GUARD = 0.5               # do not overwrite a backed-up journal with one holding less than half as many trades
