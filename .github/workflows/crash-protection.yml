@@ -1,0 +1,65 @@
+name: crash-protection
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/crash-protection*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add crash protection and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/cp.py <<'PY'
+          import re
+          S = "free/my_settings.json"
+          s = open(S, encoding="utf-8").read()
+          s, n = re.subn(r'("max_position_pct":\s*)\d+', r'\g<1>25', s, count=1)
+          assert n == 1
+          if '"max_position_pct": 25,\n    "rs_min"' not in s:
+              assert s.count('"rs_min"') == 1
+              s = s.replace('"rs_min"', '"max_position_pct": 25,\n    "rs_min"')
+          open(S, "w", encoding="utf-8").write(s)
+          P = "free/site/index.html"
+          s = open(P, encoding="utf-8").read()
+          JS = '''const CRASH = { capital: "15000", held: "" };
+          function crashPanel() {
+            const out = h("div", { style: "margin-top:8px" });
+            const show = () => {
+              const c = +CRASH.capital, v = +CRASH.held;
+              out.textContent = "";
+              if (!(c > 0 && v >= 0 && CRASH.held !== "")) { out.append(h("div", { class: "muted" }, "Type the value of all shares you hold now.")); return; }
+              [5, 10, 20, 40].forEach((g) => out.append(h("div", {}, g + "% overnight fall: lose ₹" + fmt(v * g / 100, 0) + " (" + fmt(v * g / c, 1) + "% of capital)")));
+              const over = v > c * 0.5;
+              out.append(h("b", { class: over ? "amber" : "green" }, over ? "TOO MUCH IN STOCKS: the limit is ₹" + fmt(c * 0.5, 0) : "Within the 50% limit"));
+            };
+            const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+              h("input", { type: "number", value: CRASH[key], style: "display:block;width:100%;padding:8px", oninput: (e) => { CRASH[key] = e.target.value; show(); } }));
+            show();
+            return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Crash check: what a gap-down would cost"),
+              h("div", { class: "banner warn" }, "A stop loss does NOT protect against a gap or a lower circuit. Only holding less does."),
+              box("capital", "Your trading capital (₹)"), box("held", "Value of shares you hold overnight (₹)"), out,
+              h("div", { class: "note", style: "margin-top:8px" }, "Rules: at most 25% in one stock and 50% in all stocks. No borrowed money, no margin (MTF) holding, no unhedged selling. Emergency money stays outside the market. After a 10% fall in your capital, stop new buying and review."));
+          }
+          '''
+          if "function crashPanel()" not in s:
+              assert s.count("function render() {") == 1 and s.count('  put("journal", readinessPanel());') == 1
+              s = s.replace("function render() {", JS + "function render() {")
+              s = s.replace('  put("journal", readinessPanel());', '  put("market", crashPanel());\n  put("journal", readinessPanel());')
+              open(P, "w", encoding="utf-8").write(s)
+          PY
+          python3 /tmp/cp.py
+          git config user.name crash-protection
+          git config user.email crash-protection@users.noreply.github.com
+          git add free/my_settings.json free/site/index.html
+          git diff --cached --quiet || git commit -m "Add crash check and position cap"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
