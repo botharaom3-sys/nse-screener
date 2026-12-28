@@ -767,6 +767,25 @@ function scorePanel(J) {
     h("div", { class: "note amber", style: "margin-top:8px" }, "Rules: no real money for a PAPER ONLY line. Never risk more than your limit, never move a stop lower, never borrow. If real losses reach 10% of your capital, stop and review."),
     h("div", { class: "note" }, "A line turns green only with 100 or more closed trades and a gain in both halves. Green means review it, not that profit is sure."));
 }
+const CRASH = { capital: "15000", held: "" };
+function crashPanel() {
+  const out = h("div", { style: "margin-top:8px" });
+  const show = () => {
+    const c = +CRASH.capital, v = +CRASH.held;
+    out.textContent = "";
+    if (!(c > 0 && v >= 0 && CRASH.held !== "")) { out.append(h("div", { class: "muted" }, "Type the value of all shares you hold now.")); return; }
+    [5, 10, 20, 40].forEach((g) => out.append(h("div", {}, g + "% overnight fall: lose ₹" + fmt(v * g / 100, 0) + " (" + fmt(v * g / c, 1) + "% of capital)")));
+    const over = v > c * 0.5;
+    out.append(h("b", { class: over ? "amber" : "green" }, over ? "TOO MUCH IN STOCKS: the limit is ₹" + fmt(c * 0.5, 0) : "Within the 50% limit"));
+  };
+  const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+    h("input", { type: "number", value: CRASH[key], style: "display:block;width:100%;padding:8px", oninput: (e) => { CRASH[key] = e.target.value; show(); } }));
+  show();
+  return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Crash check: what a gap-down would cost"),
+    h("div", { class: "banner warn" }, "A stop loss does NOT protect against a gap or a lower circuit. Only holding less does."),
+    box("capital", "Your trading capital (₹)"), box("held", "Value of shares you hold overnight (₹)"), out,
+    h("div", { class: "note", style: "margin-top:8px" }, "Rules: at most 25% in one stock and 50% in all stocks. No borrowed money, no margin (MTF) holding, no unhedged selling. Emergency money stays outside the market. After a 10% fall in your capital, stop new buying and review."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -838,6 +857,7 @@ function render() {
   put("equity", trendPanel());
   put("equity", momoPanel());
   put("journal", scorePanel(JRN));
+  put("market", crashPanel());
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;

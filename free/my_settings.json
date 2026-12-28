@@ -6,7 +6,7 @@
     "risk_pct": 1.0,
     "min_rr": 1.5,
     "max_recommendations": 5,
-    "max_position_pct": 100,
+    "max_position_pct": 25,
     "max_trades_per_day": 2
   },
   "filters": {
@@ -22,6 +22,7 @@
     "market_alignment": true
   },
   "swing": {
+    "max_position_pct": 25,
     "rs_min": 80,
     "max_open_positions": 2,
     "min_grade": "B",
