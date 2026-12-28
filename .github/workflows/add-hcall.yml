@@ -1,0 +1,138 @@
+name: add-hcall
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/add-hcall*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add the paper futures hedge call and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/hq.py <<'PY'
+          def sub(p, a, b):
+              s = open(p, encoding="utf-8").read()
+              if b in s:
+                  return
+              assert s.count(a) == 1, (p, a)
+              open(p, "w", encoding="utf-8").write(s.replace(a, b))
+
+          open("free/hedgecall.py", "w", encoding="utf-8").write('''"""PAPER Nifty futures hedge: SELL when the month-end signal is CASH, BUY BACK when it is HOLD. Places no orders."""
+          import datetime
+          import gzip
+          import json
+          import os
+          import urllib.request
+
+          import strategy_journal
+          import upstox_data as upx
+
+          MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+          IST = datetime.timedelta(hours=5, minutes=30)
+
+
+          def futures():
+              """[(expiry, instrument key, symbol, lot)] for Nifty, nearest first."""
+              with urllib.request.urlopen(MASTER, timeout=60) as r:
+                  rows = json.loads(gzip.decompress(r.read()))
+              out = [(datetime.datetime.fromtimestamp(x["expiry"] / 1000, datetime.timezone.utc).replace(tzinfo=None) + IST, x["instrument_key"],
+                      x.get("trading_symbol", "NIFTY FUT"), int(x["lot_size"])) for x in rows
+                     if x.get("segment") == "NSE_FO" and x.get("instrument_type") == "FUT" and x.get("underlying_key") == "NSE_INDEX|Nifty 50"]
+              return sorted((e.date(), k, s, lot) for e, k, s, lot in out)
+
+
+          def price(key, tok):
+              data = upx.get_json(upx.API + "/v2/market-quote/ltp?" + upx.urllib.parse.urlencode({"instrument_key": key}), tok).get("data") or {}
+              value = float(next(iter(data.values()))["last_price"]) if data else 0.0
+              if value <= 0:
+                  raise ValueError("no futures price")
+              return value
+
+
+          def step(state, signal, now, contracts, get_price):
+              """One scan inside market hours. Changes state and returns the current quote."""
+              today = (now + IST).date()
+              near = next(c for c in contracts if (c[0] - today).days > 2)         # never start or stay in a contract about to expire
+              stamp = (now + IST).strftime("%Y-%m-%d %H:%M")
+              trade = state.get("open")
+
+              def close(why):
+                  p = get_price(trade["key"])
+                  cost = (trade["sell"] + p) * trade["lot"] * 0.00035 + 50       # estimate of tax, fees and brokerage
+                  state["closed"].append(dict(trade, buy=p, closed=stamp, why=why, pnl=round((trade["sell"] - p) * trade["lot"] - cost)))
+                  state["open"] = None
+
+              if trade and signal == "HOLD":
+                  close("HOLD signal")
+              elif trade and (datetime.date.fromisoformat(trade["expiry"]) - today).days <= 2:
+                  close("rolled to next month")
+              quote = {"symbol": near[2], "lot": near[3], "price": get_price(near[1]), "time": stamp}
+              if signal == "CASH" and not state.get("open"):
+                  state["open"] = {"key": near[1], "symbol": near[2], "lot": near[3], "expiry": near[0].isoformat(), "sell": quote["price"], "opened": stamp}
+              if state.get("open"):
+                  state["open"]["now"] = get_price(state["open"]["key"])
+              return quote
+
+
+          def update(data_dir, now, holidays=()):
+              path = os.path.join(data_dir, "hedgecall.json")
+              state = {"open": None, "closed": []}
+              if os.path.exists(path):
+                  with open(path, encoding="utf-8") as f:
+                      state = json.load(f)                        # a damaged record raises here and is never overwritten
+              with open(os.path.join(data_dir, "trend.json"), encoding="utf-8") as f:
+                  trend = json.load(f)
+              state["signal"], state["trend"] = trend.get("signal"), trend
+              if state["signal"] in ("HOLD", "CASH") and strategy_journal.market_open(now, holidays):
+                  tok = upx.token()
+                  state["quote"] = step(state, state["signal"], now, futures(), lambda k: price(k, tok))
+              with open(path + ".tmp", "w", encoding="utf-8") as f:
+                  json.dump(state, f)
+              os.replace(path + ".tmp", path)
+              return "hedge call: %s, %s" % (state["signal"], "SOLD" if state.get("open") else "no hedge")
+          ''')
+          sub("free/build_site.py", "        try:                                                  # paper-only monthly momentum list",
+              '''        try:                                                  # paper Nifty futures hedge call
+                      import hedgecall
+                      holidays = {str(d) for d in read_holidays(os.path.join(HERE, "holidays.txt"))}
+                      log(hedgecall.update(data_dir, now, holidays))
+                  except Exception as e:
+                      log("hedge call failed: %s: %s" % (type(e).__name__, e))
+                  try:                                                  # paper-only monthly momentum list''')
+          sub("free/backup.py", '"momentum.json", ', '"momentum.json", "hedgecall.json", ')
+          P = "free/site/index.html"
+          sub(P, "function render() {", '''let HCALL = null, HCALL_ASKED = false;
+          function hedgeCallPanel() {
+            if (!HCALL_ASKED) { HCALL_ASKED = true; fetch("data/hedgecall.json").then((r) => (r.ok ? r.json() : null)).then((d) => { HCALL = d; if (d) render(); }).catch(() => {}); }
+            const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Nifty futures hedge call: PAPER ONLY"));
+            const d = HCALL, q = d && d.quote, t = (d && d.trend) || {}, o = d && d.open;
+            if (!d || !(d.signal === "HOLD" || d.signal === "CASH")) { sec_.append(h("div", { class: "note" }, "NO SIGNAL yet. Waiting for a scan.")); return sec_; }
+            const call = o ? "HEDGE ON: SOLD " + o.symbol + " at " + fmt(o.sell, 1) + " on " + o.opened : d.signal === "CASH" ? "CASH signal: SELL at the next market-hours scan" : "NO HEDGE: do not sell futures";
+            sec_.append(h("b", { class: o ? "amber" : "green", style: "font-size:18px" }, call));
+            if (o) sec_.append(h("div", {}, "Now " + fmt(o.now, 1) + " · paper result ₹" + fmt((o.sell - o.now) * o.lot, 0) + " before costs · lot " + o.lot + " · BUY BACK only after a month-end HOLD."));
+            if (q) sec_.append(h("div", { class: "note" }, q.symbol + " " + fmt(q.price, 1) + " at " + q.time + " · one lot is worth ₹" + fmt(q.price * q.lot, 0)));
+            sec_.append(h("div", { class: "note" }, "Rule: Nifty " + t.close + " against its 200-day average " + t.average + " on " + t.date + ". Changes only at a month end. No stop or target."));
+            (d.closed || []).slice(-6).reverse().forEach((c) => sec_.append(h("div", { class: "note" }, c.symbol + ": sold " + fmt(c.sell, 1) + ", bought " + fmt(c.buy, 1) + " (" + c.why + "), ₹" + fmt(c.pnl, 0) + " after estimated costs")));
+            sec_.append(h("div", { class: "note amber" }, "A short future loses without limit if Nifty rises. The futures form is not back-tested. Real use needs shares worth about one lot."));
+            return sec_;
+          }
+          function render() {''')
+          sub(P, '  put("fno", hedgeSection());\n', '  put("fno", hedgeSection());\n  put("fno", hedgeCallPanel());\n')
+          PY
+          python3 /tmp/hq.py
+          python3 -m py_compile free/hedgecall.py free/build_site.py free/backup.py
+          git config user.name add-hcall
+          git config user.email add-hcall@users.noreply.github.com
+          git add free/hedgecall.py free/build_site.py free/backup.py free/site/index.html
+          git diff --cached --quiet || git commit -m "Add paper Nifty futures hedge call"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
