@@ -1,0 +1,108 @@
+name: backtest-target
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/backtest-target*.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        run: |
+          cat > /tmp/ex.py <<'PY'
+          """Back-test: would a nearer target beat the screener's own plan? Same entries and stops, only the target differs. Places no orders."""
+          import collections, math, os, sys, types, datetime
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import build_site as b
+          sc, swing, run = b.sc, b.swing, b.run
+
+          TARGETS = (0.75, 1.0, 1.25, 1.5)          # in R (R = entry minus stop), fixed before seeing any result
+
+          def with_target(bars, t, k, f):
+              """(net R, hit?). Sell at entry + k x risk if reached before the plan's own exit; a day that also stopped out counts as the stop."""
+              level = t["entry"] + k * t["risk"]
+              for j in range(t["entry_index"] + 1, t["exit_index"] + 1):
+                  o, h = bars[j]["o"], bars[j]["h"]
+                  if j == t["exit_index"] and t["reason"] == "stop" and o < level:
+                      break
+                  if h >= level:
+                      return swing._r_multiples(t["entry"], max(o, level), t["risk"], f["swing"], f)["R_net"], True
+              return t["R_net"], False
+
+          def mean(x):
+              return sum(x) / len(x) if x else 0.0
+
+          def clustered_t(diffs, dates):
+              """Trades entered on the same day are not independent: judge the difference by entry date."""
+              d = collections.defaultdict(list)
+              for x, k in zip(diffs, dates):
+                  d[k].append(x - mean(diffs))
+              n = len(d)
+              se = math.sqrt(sum(sum(v) ** 2 for v in d.values()) * n / max(n - 1, 1)) / len(diffs) if diffs else 0
+              return mean(diffs) / se if se else 0.0
+
+          def compare(trades, bars_by, f):
+              trades = sorted(trades, key=lambda t: t["entry_date"])
+              mid = trades[len(trades) // 2]["entry_date"]
+              base = [t["R_net"] for t in trades]
+              halves = lambda rs: ([r for t, r in zip(trades, rs) if t["entry_date"] < mid], [r for t, r in zip(trades, rs) if t["entry_date"] >= mid])
+              lines = ["| Target | Hit | Won | Avg R whole | Avg R first half | Avg R second half |", "|---|---|---|---|---|---|"]
+              def row(name, rs, hit):
+                  h1, h2 = halves(rs)
+                  lines.append("| %s | %.0f%% | %.0f%% | %+.3f | %+.3f | %+.3f |" % (name, 100 * mean(hit), 100 * mean([r > 0 for r in rs]), mean(rs), mean(h1), mean(h2)))
+                  return h1, h2
+              b1, b2 = row("Your current plan", base, [t["reason"] == "target" for t in trades])
+              passed = []
+              for k in TARGETS:
+                  got = [with_target(bars_by[t["symbol"]], t, k, f) for t in trades]
+                  rs = [g[0] for g in got]
+                  h1, h2 = row("%sR" % k, rs, [g[1] for g in got])
+                  better = mean(h1) > mean(b1) and mean(h2) > mean(b2) and clustered_t([x - y for x, y in zip(rs, base)], [t["entry_date"] for t in trades]) > 2.5
+                  if better:
+                      passed.append(("%sR" % k, mean(h1) > 0 and mean(h2) > 0))
+              good = [n for n, pos in passed if pos]
+              verdict = ("BETTER AND PROFITABLE in both halves: " + ", ".join(good)) if good else (
+                  "Better than now but still not profitable: " + ", ".join(n for n, _ in passed)) if passed else "No target is clearly better. Do not change targets."
+              return "\n".join(lines) + "\n\nTrades: %d. VERDICT: %s" % (len(trades), verdict)
+
+          def main():
+              now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+              settings = b.load_settings("free/my_settings.json")
+              f = b.ss.engine_config(settings, sc)
+              syms = run.symbols_for(types.SimpleNamespace(symbols=None, limit=None, pause=0.2, top=None, range="5y", no_regime=False))
+              stage1 = sc.fetch_spark(syms, "1y", "1d", 0.2, log=print)[0]
+              top = [s for _, s in swing.liquid_rank(stage1, syms, f)][:f["swing"]["backtest_top"]]
+              bars_by = {}
+              for s in top:
+                  sc.time.sleep(0.2)
+                  try:
+                      bars = swing.daily_bars(sc.parse_chart(sc.yahoo_get(sc.chart_path(s, "5y", "1d")), s), now)
+                  except sc.ScanError:
+                      continue
+                  if len(bars) >= swing.WARMUP + 50 and b.eb.dataquality.check_daily(bars)["ok"]:
+                      bars_by[s] = bars
+              print("usable stocks: %d" % len(bars_by))
+              if len(bars_by) < 100:
+                  raise SystemExit("Too few stocks downloaded; run it again later")
+              idx = run.fetch_index_bars(now, "5y")
+              res = swing.backtest(bars_by, f, regime=swing.regime_series(idx) if idx else None, progress=print, range_regime=swing.range_series(idx) if idx else None)
+              trades = [t for name in swing.SETUPS for t in res.get(name, [])]
+              text = ("## Swing target back-test (%d stocks, 5 years)\n\n" % len(bars_by)) + compare(trades, bars_by, f)
+              text += "\n\nAll setups together, after estimated costs. Today's liquid stocks only. Past results do not promise future ones."
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/ex.py
