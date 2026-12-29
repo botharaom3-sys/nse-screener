@@ -322,9 +322,9 @@ function mondayPlan(list) {
     const hard = expired || fails.filter((f) => !f.startsWith("rating is B")).length > 0;
     let dec = expired ? "EXPIRED" : hard ? "SKIP" : (c.total < 65 ? "WAIT" : "TAKE");
     if (dec === "TAKE" && taken >= 2) { dec = "WAIT"; fails.push("two better ideas already selected"); }
-    if (dec === "TAKE") { taken += 1; openLoss += +r.max_loss || 0; openCash += (+r.shares || 0) * (+r.entry_high || 0); }
+    if (dec === "TAKE") { taken += 1; openLoss += (+r.shares || 0) * (+r.entry_high - +r.stop) || 0; openCash += (+r.shares || 0) * (+r.entry_high || 0); }
     const paper = c.unproven && dec !== "SKIP" && dec !== "EXPIRED";
-    const R = +r.entry_high - +r.stop, chase = +r.entry_high + 0.25 * R;
+    const chase = +r.entry_high, worst = (+r.shares || 0) * (+r.entry_high - +r.stop);   // loss if filled at the top of the zone
     const tied = i > 0 && rated[i - 1].c.total - c.total < 5;
     const col = dec === "EXPIRED" ? "red" : paper ? "amber" : dec === "TAKE" ? "green" : dec === "WAIT" ? "amber" : "red";
     return h("tr", {}, h("td", { "data-l": "Rank" }, h("b", { style: "font-size:16px" }, "#" + (i + 1)), tied ? h("div", { class: "note amber", title: "Within 5 points of the idea above: treat as a tie and use the tie-breakers" }, "tied") : null),
@@ -335,7 +335,7 @@ function mondayPlan(list) {
           +r.current_price > +r.entry_high ? h("span", {}, h("b", {}, "Pullback entry: "), "price is ₹" + fmt(r.current_price) + ", above the zone. Use a limit BUY between ₹" + fmt(r.entry_low) + " and ₹" + fmt(r.entry_high) + " and wait for it to come back.") :
           h("span", {}, "Buy only between ₹" + fmt(r.entry_low) + " and ₹" + fmt(r.entry_high) + " (limit order).")),
         h("li", {}, h("b", {}, "Skip if it opens above ₹" + fmt(chase)), " (that is chasing)."), h("li", {}, h("b", {}, "Skip if it opens below ₹" + fmt(r.stop)), " (already through the stop)."),
-        h("li", {}, "Stop ₹" + fmt(r.stop) + ", targets ₹" + fmt(r.target1) + " / ₹" + fmt(r.target2) + ". " + (r.shares || "?") + " shares. Worst-case loss at the stop ₹" + fmt(r.max_loss, 0) + (r.worst_entry ? " (if filled at the top of the zone, ₹" + fmt(r.worst_entry) + ")" : "") + "."), h("li", {}, "Not filled by the close of day 3: cancel.")))); });
+        h("li", {}, "Stop ₹" + fmt(r.stop) + ", targets ₹" + fmt(r.target1) + " / ₹" + fmt(r.target2) + ". " + (r.shares || "?") + " shares. Loss at the stop if filled at the top of the zone (₹" + fmt(r.entry_high) + "): about ₹" + fmt(worst, 0) + ". A gap below the stop can lose more."), h("li", {}, "Not filled by the close of " + shortDate(expiresOn(r)) + ": cancel.")))); });
   sec_.append(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Stock", "Decision", "Monday rules"].map((x) => h("th", {}, x)))), h("tbody", {}, body))));
   if (taken > 0) {
     const dayCap = (META.settings && META.settings.max_daily_loss) || 300, cash = META.settings && META.settings.capital, over = openLoss > dayCap || (cash && openCash > cash);
