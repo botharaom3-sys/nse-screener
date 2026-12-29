@@ -1,0 +1,47 @@
+name: fix-card
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/fix-card*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Correct the buy rules text and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/fx.py <<'PY'
+          P = "free/site/index.html"
+          s = open(P, encoding="utf-8").read()
+          def sub(a, b):
+              global s
+              if b in s:
+                  return
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          # 1. skip above the top of the buy zone, the same as the research card
+          sub('const R = +r.entry_high - +r.stop, chase = +r.entry_high + 0.25 * R;',
+              'const chase = +r.entry_high, worst = (+r.shares || 0) * (+r.entry_high - +r.stop);   // loss if filled at the top of the zone')
+          # 2. the worst-case loss is measured from the top of the zone
+          sub('''" shares. Worst-case loss at the stop ₹" + fmt(r.max_loss, 0) + (r.worst_entry ? " (if filled at the top of the zone, ₹" + fmt(r.worst_entry) + ")" : "") + "."''',
+              '''" shares. Loss at the stop if filled at the top of the zone (₹" + fmt(r.entry_high) + "): about ₹" + fmt(worst, 0) + ". A gap below the stop can lose more."''')
+          sub('openLoss += +r.max_loss || 0;', 'openLoss += (+r.shares || 0) * (+r.entry_high - +r.stop) || 0;')
+          # 3. cancel on the same date the signal expires
+          sub('"Not filled by the close of day 3: cancel."', '"Not filled by the close of " + shortDate(expiresOn(r)) + ": cancel."')
+          open(P, "w", encoding="utf-8").write(s)
+          PY
+          python3 /tmp/fx.py
+          git config user.name fix-card
+          git config user.email fix-card@users.noreply.github.com
+          git add free/site/index.html
+          git diff --cached --quiet || git commit -m "Correct buy rules: loss, skip price and cancel date"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
