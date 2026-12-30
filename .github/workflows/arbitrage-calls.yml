@@ -1,0 +1,170 @@
+name: arbitrage-calls
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/arbitrage-calls*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add the arbitrage page with calls and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/ar.py <<'PY'
+          def sub(p, a, b):
+              s = open(p, encoding="utf-8").read()
+              if b in s:
+                  return
+              assert s.count(a) == 1, (p, a)
+              open(p, "w", encoding="utf-8").write(s.replace(a, b))
+
+          open("free/arbitrage.py", "w", encoding="utf-8").write('''"""STUDY ONLY: cash-futures arbitrage scanner (buy shares at the ask, sell the same stock's future at the bid). Places no orders."""
+          import datetime
+          import gzip
+          import json
+          import os
+          import urllib.request
+
+          import strategy_journal
+          import upstox_data as upx
+
+          MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+          IST = datetime.timedelta(hours=5, minutes=30)
+          MARGIN, BUFFER, MIN_DAYS = 0.20, 0.10, 6      # assumed futures margin and spare money for a rise; skip contracts near delivery
+
+
+          def contracts(today):
+              """{symbol: (expiry, future key, lot)}: the nearest monthly future with more than MIN_DAYS left."""
+              with urllib.request.urlopen(MASTER, timeout=60) as r:
+                  rows = json.loads(gzip.decompress(r.read()))
+              out = {}
+              for x in rows:
+                  if x.get("segment") != "NSE_FO" or x.get("instrument_type") != "FUT" or not str(x.get("underlying_key", "")).startswith("NSE_EQ"):
+                      continue
+                  exp = (datetime.datetime(1970, 1, 1) + datetime.timedelta(milliseconds=x["expiry"]) + IST).date()
+                  sym = x.get("underlying_symbol") or x.get("asset_symbol")
+                  if (exp - today).days > MIN_DAYS and (sym not in out or exp < out[sym][0]):
+                      out[sym] = (exp, x["instrument_key"], int(x["lot_size"]))
+              return out
+
+
+          def quotes(keys, tok):
+              out = {}
+              for i in range(0, len(keys), 200):
+                  url = upx.API + "/v2/market-quote/quotes?" + upx.urllib.parse.urlencode({"instrument_key": ",".join(keys[i:i + 200])})
+                  for q in (upx.get_json(url, tok).get("data") or {}).values():
+                      out[q.get("instrument_token")] = q
+              return out
+
+
+          def best(q, side):
+              level = ((q or {}).get("depth") or {}).get(side) or [{}]
+              return float(level[0].get("price") or 0), int(level[0].get("quantity") or 0)
+
+
+          def evaluate(sym, ask, bid, lot, days):
+              """Held to expiry. Costs: delivery STT both sides, futures sell STT 0.05%, stamp, fees, 4 orders with GST, DP, small slippage."""
+              buy, sell = ask * lot, bid * lot
+              costs = buy * 0.001 + sell * 0.001 + sell * 0.0005 + buy * 0.00017 + (buy + 2 * sell) * 0.00004 + 80 * 1.18 + 20 + (buy + sell) * 0.0005
+              net = sell - buy - costs
+              capital = buy + sell * (MARGIN + BUFFER)
+              return {"symbol": sym, "ask": ask, "bid": bid, "lot": lot, "days": days, "gap": round((bid / ask - 1) * 100, 2),
+                      "costs": round(costs), "net": round(net), "capital": round(capital), "yearly": round(net / capital * 365 / days * 100, 2)}
+
+
+          def scan(cons, cash_keys, q, today):
+              rows, thin = [], 0
+              for sym, (exp, fkey, lot) in cons.items():
+                  ask, ask_qty = best(q.get(cash_keys.get(sym)), "sell")
+                  bid, bid_qty = best(q.get(fkey), "buy")
+                  if ask <= 0 or bid <= 0:
+                      continue
+                  if ask_qty < lot or bid_qty < lot:                    # a full lot cannot be filled at the best price
+                      thin += 1
+                      continue
+                  if not -0.05 < bid / ask - 1 < 0.05:                  # a huge gap means a dividend, split or bad quote
+                      continue
+                  rows.append(dict(evaluate(sym, ask, bid, lot, (exp - today).days), expiry=exp.isoformat()))
+              return sorted(rows, key=lambda r: -r["yearly"]), thin
+
+
+          def update(data_dir, now, keys, holidays=()):
+              if not strategy_journal.market_open(now, holidays):
+                  return "arbitrage: market closed"
+              tok, today = upx.token(), (now + IST).date()
+              cons = {s: c for s, c in contracts(today).items() if s in keys}
+              q = quotes([keys[s] for s in cons] + [c[1] for c in cons.values()], tok)
+              rows, thin = scan(cons, keys, q, today)
+              with open(os.path.join(data_dir, "arbitrage.json"), "w", encoding="utf-8") as f:
+                  json.dump({"as_of": (now + IST).strftime("%Y-%m-%dT%H:%M"), "checked": len(cons), "thin": thin, "rows": rows[:15]}, f)
+              return "arbitrage: %d of %d with a full lot quoted" % (len(rows), len(cons))
+          ''')
+          sub("free/build_site.py", "        try:                                                  # paper-only monthly momentum list",
+              '''        try:                                                  # study only: cash-futures arbitrage
+                      import arbitrage
+                      log(arbitrage.update(data_dir, now, upx_.load_instruments(), {str(d) for d in read_holidays(os.path.join(HERE, "holidays.txt"))}))
+                  except Exception as e:
+                      log("arbitrage failed: %s: %s" % (type(e).__name__, e))
+                  try:                                                  # paper-only monthly momentum list''')
+          P = "free/site/index.html"
+          if "function arbPanel()" not in open(P, encoding="utf-8").read():
+              sub(P, "function render() {", '''let ARB = null, ARB_ASKED = false;
+          const ARBS = { fd: "6.5", cash: "1000000" };
+          function arbPanel() {
+            if (!ARB_ASKED) { ARB_ASKED = true; fetch("data/arbitrage.json").then((r) => (r.ok ? r.json() : null)).then((d) => { ARB = d; if (d) render(); }).catch(() => {}); }
+            const out = h("div", {}), d = ARB;
+            const show = () => {
+              out.textContent = "";
+              if (!d) { out.append(h("div", { class: "note" }, "Waiting for a scan during market hours.")); return; }
+              const age = ageMin(d.as_of), live = marketState().open && age != null && age <= 20;
+              out.append(h("b", { class: live ? "green" : "amber" }, live ? "LIVE (" + Math.round(age) + " min old)" : "NOT LIVE: do not trade from these prices"),
+                h("div", { class: "note" }, "Quotes at " + d.as_of.replace("T", " ") + " IST · " + d.checked + " futures checked · " + d.thin + " skipped as a full lot was not quoted"));
+              const good = d.rows.filter((r) => r.yearly > +ARBS.fd);
+              if (!good.length) out.append(h("b", { class: "amber" }, "NO TRADE: nothing beats your FD rate after costs."));
+              const list = (good.length ? good : d.rows.slice(0, 5));
+              out.append(h("div", { style: "overflow-x:auto" }, h("table", { style: "width:100%;font-size:13px" },
+                h("tr", {}, ["Stock", "Buy shares at", "Sell future at", "Lot", "Days", "Gap %", "Costs ₹", "Net ₹", "Money needed ₹", "% a year", "Verdict"].map((t) => h("th", { style: "text-align:left;padding:3px 6px" }, t))),
+                list.map((r) => h("tr", {}, [r.symbol, fmt(r.ask, 2), fmt(r.bid, 2), r.lot, r.days, r.gap, fmt(r.costs, 0), fmt(r.net, 0), fmt(r.capital, 0), r.yearly,
+                  r.yearly <= +ARBS.fd ? "SKIP" : r.capital > +ARBS.cash ? "CANNOT AFFORD" : "CHECK WITH BROKER"].map((t) => h("td", { style: "padding:3px 6px" }, String(t))))))));
+            };
+            const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+              h("input", { type: "number", value: ARBS[key], style: "display:block;width:100%;padding:8px", oninput: (e) => { ARBS[key] = e.target.value; show(); } }));
+            show();
+            return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Arbitrage scanner: buy shares + sell same future. STUDY ONLY"),
+              box("cash", "Money you have for it ₹"), box("fd", "Your FD rate % to beat"), out,
+              h("div", { class: "note amber", style: "margin-top:8px" }, "Place BOTH orders together with limit prices, same quantity. The gap is not guaranteed money: one order may not fill, margin rises in the last 4 days, a price rise needs extra cash, and a dividend changes the sum. Exit both legs together. Income tax not included."));
+          }
+          function render() {''')
+          if 'arbPanel());' not in open(P, encoding="utf-8").read():
+              sub(P, '  put("fno", hedgeSection());\n', '  put("fno", arbPanel());\n  put("fno", hedgeSection());\n')
+
+          # its own page: an Arbitrage tab holding the scanner and the hedge checker
+          sub(P, '  put("fno", arbPanel());\n  put("fno", hedgeSection());\n', '  put("arb", arbPanel());\n  put("arb", hedgeSection());\n') if '  put("arb", arbPanel());' not in open(P, encoding="utf-8").read() else None
+          sub(P, 'const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }', 'const T = { intraday: [], equity: [], fno: [], arb: [], journal: [], market: [] }')
+          sub(P, 'journal: 0, market: 0 };', 'journal: 0, market: 0, arb: 0 };')
+          sub(P, 'const labels = { intraday: "Intraday",', 'const labels = { arb: "Arbitrage", intraday: "Intraday",')
+          sub(P, 'fetch("data/arbitrage.json")', 'fetch("data/arbitrage.json?t=" + Date.now())')
+
+          # fixed two-order calls for the gaps that beat the FD rate
+          if "ARBITRAGE CALL " not in open(P, encoding="utf-8").read():
+              sub(P, '    const list = (good.length ? good : d.rows.slice(0, 5));\n', '''    if (live) good.slice(0, 3).forEach((r) => out.append(h("pre", { style: "margin:8px 0;padding:10px;border-radius:8px;background:var(--panel2);white-space:pre-wrap;font-size:14px" },
+                "ARBITRAGE CALL " + r.symbol + " (PAPER FIRST)\\n1) BUY " + r.lot + " shares (delivery) at " + fmt(r.ask, 2) + " or lower\\n2) SELL 1 lot " + r.symbol + " future, expiry " + r.expiry + ", at " + fmt(r.bid, 2) + " or higher\\nPlace BOTH together. If only one fills, cancel the other and close the filled one at once.\\nExit BOTH together, before the last 4 days unless your broker confirms delivery.\\nMoney needed about ₹" + fmt(r.capital, 0) + " · expected net ₹" + fmt(r.net, 0) + " if held to expiry · " + r.yearly + "% a year")));
+              const list = (good.length ? good : d.rows.slice(0, 5));
+          ''')
+          PY
+          python3 /tmp/ar.py
+          python3 -m py_compile free/arbitrage.py free/build_site.py
+          git config user.name arbitrage-calls
+          git config user.email arbitrage-calls@users.noreply.github.com
+          git add free/arbitrage.py free/build_site.py free/site/index.html
+          git diff --cached --quiet || git commit -m "Add study-only arbitrage scanner"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
