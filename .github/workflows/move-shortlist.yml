@@ -1,0 +1,53 @@
+name: move-shortlist
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/move-shortlist*.yml"]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move the shortlist to the swing tab and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cat > /tmp/mv.py <<'PY'
+          P = "free/site/index.html"
+          s = open(P, encoding="utf-8").read()
+          if "function shortlistPanel(" not in s:
+              a = s.index('  sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Study shortlist: PAPER ONLY, not buy calls"));')
+              z = s.index('  sec_.append(zone("BUY", "Near a support order block"),', a)
+              block = s[a:z]
+              s = s[:a] + s[z:]
+              fn = '''function shortlistPanel() {
+            flowPanel();                                  // starts the data load if it has not started
+            const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }), d = FLOW;
+            const table = (head, rows) => h("div", { style: "overflow-x:auto" }, h("table", { style: "width:100%;font-size:13px" },
+              h("tr", {}, head.map((t) => h("th", { style: "text-align:left;padding:3px 6px" }, t))),
+              rows.map((r) => h("tr", {}, r.map((t) => h("td", { style: "padding:3px 6px" }, String(t)))))));
+            if (!d) { sec_.append(h("div", { class: "note" }, "Swing study shortlist: waiting for the next scan.")); return sec_; }
+          ''' + block.replace('"Study shortlist: PAPER ONLY, not buy calls"', '"Swing study shortlist (order blocks): PAPER ONLY, not buy calls"') + '''  sec_.append(h("div", { class: "note" }, "Daily data to " + d.date + ". Separate from the screener's swing calls above."));
+            return sec_;
+          }
+          '''
+              assert s.count("function render() {") == 1
+              s = s.replace("function render() {", fn + "function render() {")
+              mark = '  put("equity", eqDetail);\n'
+              assert s.count(mark) == 1
+              s = s.replace(mark, mark + '  put("equity", shortlistPanel());\n')
+              open(P, "w", encoding="utf-8").write(s)
+          PY
+          python3 /tmp/mv.py
+          git config user.name move-shortlist
+          git config user.email move-shortlist@users.noreply.github.com
+          git add free/site/index.html
+          git diff --cached --quiet || git commit -m "Show the study shortlist in the swing section"
+          git pull --rebase
+          git push
+          gh workflow run screener.yml --ref main -f mode=both
