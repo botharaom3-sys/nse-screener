@@ -834,6 +834,38 @@ function shortlistPanel() {
   sec_.append(h("div", { class: "note" }, "Daily data to " + d.date + ". Separate from the screener's swing calls above."));
   return sec_;
 }
+const SIZE = { entry: "", stop: "", target: "", capital: "15000", risk: "150", brokerage: "20" };
+function sizeCheck(v) {
+  const e = +v.entry, st = +v.stop, t = +v.target, cap = +v.capital, max = +v.risk, br = +v.brokerage;
+  if (!(e > 0 && st > 0 && t > 0 && cap > 0 && max > 0 && br >= 0)) return null;
+  if (!(st < e && t > e)) return { error: "For a buy, the stop must be below the entry and the target above it." };
+  // estimate for delivery: brokerage + GST on two orders, STT both sides, stamp, exchange fee, one DP charge
+  const cost = (q, exit) => 2 * br * 1.18 + q * (e + exit) * (0.001 + 0.00004) + q * e * 0.00015 + 20;
+  let q = Math.floor(Math.min(cap * 0.25 / e, max / (e - st)));
+  while (q > 0 && q * (e - st) + cost(q, st) > max) q--;
+  if (q < 1) return { error: "SKIP: not even 1 share fits your loss limit after costs." };
+  const loss = q * (e - st) + cost(q, st), gain = q * (t - e) - cost(q, t);
+  return { q, value: q * e, loss, gain, rr: gain / loss };
+}
+function sizePanel() {
+  const out = h("div", { style: "margin-top:8px" });
+  const show = () => {
+    const r = sizeCheck(SIZE);
+    out.textContent = "";
+    if (!r) { out.append(h("div", { class: "muted" }, "Type the entry, stop and target before you buy.")); return; }
+    if (r.error) { out.append(h("b", { class: "amber" }, r.error)); return; }
+    const bad = r.rr < 1.5;
+    out.append(h("div", {}, "Buy at most " + r.q + " shares (₹" + fmt(r.value, 0) + ")"),
+      h("div", {}, "Loss at stop with costs ₹" + fmt(r.loss, 0) + " · gain at target after costs ₹" + fmt(r.gain, 0)),
+      h("b", { class: bad ? "amber" : "green" }, bad ? "SKIP: after costs the reward is only " + fmt(Math.max(r.rr, 0), 1) + " times the risk" : "Size is OK: reward " + fmt(r.rr, 1) + " times risk. This does not mean the stock will rise."));
+  };
+  const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+    h("input", { type: "number", value: SIZE[key], style: "display:block;width:100%;padding:8px", oninput: (ev) => { SIZE[key] = ev.target.value; show(); } }));
+  show();
+  return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Before you buy: size and cost check (swing)"),
+    box("entry", "Entry price"), box("stop", "Stop loss"), box("target", "Target"), box("capital", "Your capital ₹"), box("risk", "Most you can lose on this trade ₹"), box("brokerage", "Your broker’s charge per order ₹"), out,
+    h("div", { class: "note", style: "margin-top:8px" }, "Caps one stock at 25% of capital. Costs are estimates: check your broker. A gap below the stop can lose more."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -888,6 +920,7 @@ function render() {
   const fnoIF = FNO_I ? freshIntraday(FNO_I, "fno_intraday") : null, fnoSF = FNO_S ? freshSwing(FNO_S, "fno_swing") : null;
   if (fnoIF && fnoIF.block) fi_.length = 0; if (fnoSF && fnoSF.block) fs_.length = 0;
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
+  put("equity", sizePanel());
   put("equity", eqDetail);
   put("equity", shortlistPanel());
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
