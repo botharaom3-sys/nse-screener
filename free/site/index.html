@@ -801,6 +801,23 @@ function hedgeCallPanel() {
   sec_.append(h("div", { class: "note amber" }, "A short future loses without limit if Nifty rises. The futures form is not back-tested. Real use needs shares worth about one lot."));
   return sec_;
 }
+let FLOW = null, FLOW_ASKED = false;
+function flowPanel() {
+  if (!FLOW_ASKED) { FLOW_ASKED = true; fetch("data/flow.json").then((r) => (r.ok ? r.json() : null)).then((d) => { FLOW = d; if (d) render(); }).catch(() => {}); }
+  const sec_ = h("section", { class: "card" }, h("h2", { style: "font-size:16px" }, "Sector activity and order blocks: STUDY ONLY, not tested"));
+  const d = FLOW;
+  if (!d) { sec_.append(h("div", { class: "note" }, "Waiting for the next scan.")); return sec_; }
+  const table = (head, rows) => h("div", { style: "overflow-x:auto" }, h("table", { style: "width:100%;font-size:13px" },
+    h("tr", {}, head.map((t) => h("th", { style: "text-align:left;padding:3px 6px" }, t))),
+    rows.map((r) => h("tr", {}, r.map((t) => h("td", { style: "padding:3px 6px" }, String(t)))))));
+  sec_.append(h("div", { class: "note" }, "Daily data to " + d.date + " · " + d.stocks + " F&O stocks. Traded value is money that changed hands, NOT money flowing in: every buy has a seller."));
+  sec_.append(d.sectors.length ? table(["Sector", "Traded ₹ crore", "Against 20-day usual", "Price move %", "Stocks up"], d.sectors.map((s) => [s.sector, fmt(s.crore, 0), s.vs_usual + "x", s.change, s.up + " of " + s.stocks]))
+    : h("div", { class: "note amber" }, "Sector list could not be loaded this time."));
+  const zone = (side, title) => h("details", {}, h("summary", { style: "cursor:pointer;padding:6px 0" }, title + " (" + d.zones.filter((z) => z.side === side).length + ")"),
+    table(["Stock", "Close", "Zone", "Away %", "Made on", "Touched before"], d.zones.filter((z) => z.side === side).slice(0, 25).map((z) => [z.symbol, fmt(z.close, 2), fmt(z.low, 2) + " to " + fmt(z.high, 2), z.distance, z.date, z.tested ? "yes" : "no"])));
+  sec_.append(zone("BUY", "Near a support order block"), zone("SELL", "Near a resistance order block"), h("div", { class: "note amber" }, "A zone is a chart idea, not a buy or sell call."));
+  return sec_;
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
   const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
@@ -874,6 +891,7 @@ function render() {
   put("equity", momoPanel());
   put("journal", scorePanel(JRN));
   put("market", crashPanel());
+  put("market", flowPanel());
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;

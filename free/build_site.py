@@ -482,6 +482,11 @@ def main(argv=None):
             log(hedgecall.update(data_dir, now, holidays))
         except Exception as e:
             log("hedge call failed: %s: %s" % (type(e).__name__, e))
+        try:                                                  # study only: order blocks and sector traded value
+            import flow
+            log(flow.update(data_dir, (now + IST).date(), upx_.load_instruments()))
+        except Exception as e:
+            log("order blocks failed: %s: %s" % (type(e).__name__, e))
         try:                                                  # paper-only monthly momentum list
             import momentum
             log(momentum.update(data_dir, (now + IST).date(), upx_.load_instruments()))
