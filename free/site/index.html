@@ -815,6 +815,12 @@ function flowPanel() {
     : h("div", { class: "note amber" }, "Sector list could not be loaded this time."));
   const zone = (side, title) => h("details", {}, h("summary", { style: "cursor:pointer;padding:6px 0" }, title + " (" + d.zones.filter((z) => z.side === side).length + ")"),
     table(["Stock", "Close", "Zone", "Away %", "Made on", "Touched before"], d.zones.filter((z) => z.side === side).slice(0, 25).map((z) => [z.symbol, fmt(z.close, 2), fmt(z.low, 2) + " to " + fmt(z.high, 2), z.distance, z.date, z.tested ? "yes" : "no"])));
+  sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Study shortlist: PAPER ONLY, not buy calls"));
+  const list = d.shortlist || [], rec = d.record || [], done = rec.filter((x) => x.status === "TARGET" || x.status === "STOP" || x.status === "TIME");
+  sec_.append(list.length ? table(["Stock", "Sector", "Close", "Stop (zone low)", "Paper plan"], list.map((x) => [x.symbol, x.sector, fmt(x.close, 2), fmt(x.stop, 2), "Next open; skip 3% higher; target 2x risk; 20 days"]))
+    : h("div", { class: "note" }, "No stock passes all the rules. No pick is a normal result."));
+  sec_.append(h("div", { class: "note" }, "Record: " + done.length + " closed, " + done.filter((x) => x.r > 0).length + " won, total " + done.reduce((s, x) => s + x.r, 0).toFixed(1) + "R after estimated costs, " + rec.filter((x) => x.status === "OPEN" || x.status === "WAITING").length + " running." + (done.length < 100 ? " TOO FEW to judge." : "")));
+  rec.slice(-10).reverse().forEach((x) => sec_.append(h("div", { class: "note" }, x.listed + " · " + x.symbol + " · " + x.status + (x.r == null ? "" : " · " + x.r + "R"))));
   sec_.append(zone("BUY", "Near a support order block"), zone("SELL", "Near a resistance order block"), h("div", { class: "note amber" }, "A zone is a chart idea, not a buy or sell call."));
   return sec_;
 }

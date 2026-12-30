@@ -85,15 +85,46 @@ def sector_table(data, sectors):
     return sorted(out.values(), key=lambda s: -s["crore"])
 
 
+def shortlist(data, zones_found, sector_rows, sectors):
+    """Fixed rules: untested support block, stock up on the day, its sector up with at least usual activity."""
+    strong = {s["sector"] for s in sector_rows if s["change"] > 0 and s["vs_usual"] >= 1.0}
+    out = []
+    for z in zones_found:
+        bars = data[z["symbol"]]
+        if z["side"] == "BUY" and not z["tested"] and sectors.get(z["symbol"]) in strong and bars[-1][4] > bars[-2][4] and bars[-1][4] > z["high"]:
+            out.append({"symbol": z["symbol"], "sector": sectors[z["symbol"]], "close": bars[-1][4], "stop": z["low"], "distance": z["distance"]})
+    return sorted(out, key=lambda x: x["distance"])[:5]
+
+
+def follow(item, bars):
+    """Paper result of one listed stock. Entry is the open of the first day AFTER the day it was listed."""
+    after = [b for b in bars if b[0] > item["listed"]]
+    if not after or item["status"] not in ("WAITING", "OPEN"):
+        return item
+    entry, stop = after[0][1], item["stop"]
+    if entry <= stop or entry > item["close"] * 1.03:
+        return dict(item, status="SKIPPED")
+    risk = entry - stop
+    target = entry + 2 * risk
+    done = lambda status, price: dict(item, status=status, entry=entry, last=price, r=round((price - entry - entry * 0.0025) / risk, 2))
+    for n, b in enumerate(after[:20], 1):
+        if b[3] <= stop:                                    # a day touching both counts as the stop
+            return done("STOP", min(b[1], stop) if n > 1 else stop)
+        if b[2] >= target:
+            return done("TARGET", max(b[1], target) if n > 1 else target)
+        if n == 20:
+            return done("TIME", b[4])
+    return done("OPEN", after[-1][4])
+
+
 def update(data_dir, today, keys, pause=0.5):
     path = os.path.join(data_dir, "flow.json")
+    old = {}
     if os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                if json.load(f).get("checked") == today.isoformat():
-                    return "order blocks and sectors: already done today"
-        except (OSError, ValueError):
-            pass
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)                             # a damaged record raises here and is never overwritten
+        if old.get("checked") == today.isoformat() and "record" in old:
+            return "order blocks and sectors: already done today"
     tok = upx.token()
     with open(os.path.join(HERE, "fno_backup.csv"), encoding="utf-8") as f:
         symbols = [r["symbol"] for r in csv.DictReader(f) if r["symbol"] in keys]
@@ -119,6 +150,11 @@ def update(data_dir, today, keys, pause=0.5):
     sectors = sector_map()
     doc = {"checked": today.isoformat(), "date": date, "stocks": len(current), "sectors": sector_table(current, sectors),
            "zones": sorted(found, key=lambda z: (z["tested"], z["distance"]))}
+    record = [follow(x, data[x["symbol"]]) if x["symbol"] in data else x for x in old.get("record", [])]
+    doc["shortlist"] = shortlist(current, doc["zones"], doc["sectors"], sectors)
+    busy = {x["symbol"] for x in record if x["status"] in ("WAITING", "OPEN")}
+    record += [dict(x, listed=today.isoformat(), status="WAITING") for x in doc["shortlist"] if x["symbol"] not in busy]
+    doc["record"] = record[-300:]
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(doc, f)
     os.replace(path + ".tmp", path)
