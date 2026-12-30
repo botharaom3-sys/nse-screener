@@ -815,13 +815,23 @@ function flowPanel() {
     : h("div", { class: "note amber" }, "Sector list could not be loaded this time."));
   const zone = (side, title) => h("details", {}, h("summary", { style: "cursor:pointer;padding:6px 0" }, title + " (" + d.zones.filter((z) => z.side === side).length + ")"),
     table(["Stock", "Close", "Zone", "Away %", "Made on", "Touched before"], d.zones.filter((z) => z.side === side).slice(0, 25).map((z) => [z.symbol, fmt(z.close, 2), fmt(z.low, 2) + " to " + fmt(z.high, 2), z.distance, z.date, z.tested ? "yes" : "no"])));
-  sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Study shortlist: PAPER ONLY, not buy calls"));
+  sec_.append(zone("BUY", "Near a support order block"), zone("SELL", "Near a resistance order block"), h("div", { class: "note amber" }, "A zone is a chart idea, not a buy or sell call."));
+  return sec_;
+}
+function shortlistPanel() {
+  flowPanel();                                  // starts the data load if it has not started
+  const sec_ = h("section", { class: "card", style: "border-color:var(--red)" }), d = FLOW;
+  const table = (head, rows) => h("div", { style: "overflow-x:auto" }, h("table", { style: "width:100%;font-size:13px" },
+    h("tr", {}, head.map((t) => h("th", { style: "text-align:left;padding:3px 6px" }, t))),
+    rows.map((r) => h("tr", {}, r.map((t) => h("td", { style: "padding:3px 6px" }, String(t)))))));
+  if (!d) { sec_.append(h("div", { class: "note" }, "Swing study shortlist: waiting for the next scan.")); return sec_; }
+  sec_.append(h("h2", { style: "font-size:15px;margin-top:12px" }, "Swing study shortlist (order blocks): PAPER ONLY, not buy calls"));
   const list = d.shortlist || [], rec = d.record || [], done = rec.filter((x) => x.status === "TARGET" || x.status === "STOP" || x.status === "TIME");
   sec_.append(list.length ? table(["Stock", "Sector", "Close", "Stop (zone low)", "Paper plan"], list.map((x) => [x.symbol, x.sector, fmt(x.close, 2), fmt(x.stop, 2), "Next open; skip 3% higher; target 2x risk; 20 days"]))
     : h("div", { class: "note" }, "No stock passes all the rules. No pick is a normal result."));
   sec_.append(h("div", { class: "note" }, "Record: " + done.length + " closed, " + done.filter((x) => x.r > 0).length + " won, total " + done.reduce((s, x) => s + x.r, 0).toFixed(1) + "R after estimated costs, " + rec.filter((x) => x.status === "OPEN" || x.status === "WAITING").length + " running." + (done.length < 100 ? " TOO FEW to judge." : "")));
   rec.slice(-10).reverse().forEach((x) => sec_.append(h("div", { class: "note" }, x.listed + " · " + x.symbol + " · " + x.status + (x.r == null ? "" : " · " + x.r + "R"))));
-  sec_.append(zone("BUY", "Near a support order block"), zone("SELL", "Near a resistance order block"), h("div", { class: "note amber" }, "A zone is a chart idea, not a buy or sell call."));
+  sec_.append(h("div", { class: "note" }, "Daily data to " + d.date + ". Separate from the screener's swing calls above."));
   return sec_;
 }
 function render() {
@@ -879,6 +889,7 @@ function render() {
   if (fnoIF && fnoIF.block) fi_.length = 0; if (fnoSF && fnoSF.block) fs_.length = 0;
   const fsw = fs_.filter((r) => r.horizon !== "positional" && !r.watchlist), fpo = fs_.filter((r) => r.horizon === "positional" && !r.watchlist), fwl = fs_.filter((r) => r.watchlist);
   put("equity", eqDetail);
+  put("equity", shortlistPanel());
   put("fno", h("div", { class: "banner info" }, h("b", {}, "F&O system (capital limits ignored). "), "Only stocks that have futures and options, scanned with the SAME quality rules, but your capital and Rs " + (META.settings ? META.settings.max_loss_per_trade : 150) + " per-idea loss limit are NOT applied. Every idea is shown for ONE lot. Check margin, option premium and spreads in your broker: this page cannot."));
   put("fno", optionSection());
   put("fno", dataBanner(FNO_I));
