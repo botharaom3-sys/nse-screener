@@ -487,6 +487,11 @@ def main(argv=None):
             log(flow.update(data_dir, (now + IST).date(), upx_.load_instruments()))
         except Exception as e:
             log("order blocks failed: %s: %s" % (type(e).__name__, e))
+        try:                                                  # study only: cash-futures arbitrage
+            import arbitrage
+            log(arbitrage.update(data_dir, now, upx_.load_instruments(), {str(d) for d in read_holidays(os.path.join(HERE, "holidays.txt"))}))
+        except Exception as e:
+            log("arbitrage failed: %s: %s" % (type(e).__name__, e))
         try:                                                  # paper-only monthly momentum list
             import momentum
             log(momentum.update(data_dir, (now + IST).date(), upx_.load_instruments()))

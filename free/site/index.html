@@ -866,9 +866,37 @@ function sizePanel() {
     box("entry", "Entry price"), box("stop", "Stop loss"), box("target", "Target"), box("capital", "Your capital ₹"), box("risk", "Most you can lose on this trade ₹"), box("brokerage", "Your broker’s charge per order ₹"), out,
     h("div", { class: "note", style: "margin-top:8px" }, "Caps one stock at 25% of capital. Costs are estimates: check your broker. A gap below the stop can lose more."));
 }
+let ARB = null, ARB_ASKED = false;
+const ARBS = { fd: "6.5", cash: "1000000" };
+function arbPanel() {
+  if (!ARB_ASKED) { ARB_ASKED = true; fetch("data/arbitrage.json?t=" + Date.now()).then((r) => (r.ok ? r.json() : null)).then((d) => { ARB = d; if (d) render(); }).catch(() => {}); }
+  const out = h("div", {}), d = ARB;
+  const show = () => {
+    out.textContent = "";
+    if (!d) { out.append(h("div", { class: "note" }, "Waiting for a scan during market hours.")); return; }
+    const age = ageMin(d.as_of), live = marketState().open && age != null && age <= 20;
+    out.append(h("b", { class: live ? "green" : "amber" }, live ? "LIVE (" + Math.round(age) + " min old)" : "NOT LIVE: do not trade from these prices"),
+      h("div", { class: "note" }, "Quotes at " + d.as_of.replace("T", " ") + " IST · " + d.checked + " futures checked · " + d.thin + " skipped as a full lot was not quoted"));
+    const good = d.rows.filter((r) => r.yearly > +ARBS.fd);
+    if (!good.length) out.append(h("b", { class: "amber" }, "NO TRADE: nothing beats your FD rate after costs."));
+    if (live) good.slice(0, 3).forEach((r) => out.append(h("pre", { style: "margin:8px 0;padding:10px;border-radius:8px;background:var(--panel2);white-space:pre-wrap;font-size:14px" },
+      "ARBITRAGE CALL " + r.symbol + " (PAPER FIRST)\n1) BUY " + r.lot + " shares (delivery) at " + fmt(r.ask, 2) + " or lower\n2) SELL 1 lot " + r.symbol + " future, expiry " + r.expiry + ", at " + fmt(r.bid, 2) + " or higher\nPlace BOTH together. If only one fills, cancel the other and close the filled one at once.\nExit BOTH together, before the last 4 days unless your broker confirms delivery.\nMoney needed about ₹" + fmt(r.capital, 0) + " · expected net ₹" + fmt(r.net, 0) + " if held to expiry · " + r.yearly + "% a year")));
+    const list = (good.length ? good : d.rows.slice(0, 5));
+    out.append(h("div", { style: "overflow-x:auto" }, h("table", { style: "width:100%;font-size:13px" },
+      h("tr", {}, ["Stock", "Buy shares at", "Sell future at", "Lot", "Days", "Gap %", "Costs ₹", "Net ₹", "Money needed ₹", "% a year", "Verdict"].map((t) => h("th", { style: "text-align:left;padding:3px 6px" }, t))),
+      list.map((r) => h("tr", {}, [r.symbol, fmt(r.ask, 2), fmt(r.bid, 2), r.lot, r.days, r.gap, fmt(r.costs, 0), fmt(r.net, 0), fmt(r.capital, 0), r.yearly,
+        r.yearly <= +ARBS.fd ? "SKIP" : r.capital > +ARBS.cash ? "CANNOT AFFORD" : "CHECK WITH BROKER"].map((t) => h("td", { style: "padding:3px 6px" }, String(t))))))));
+  };
+  const box = (key, label) => h("label", { class: "note", style: "display:block;margin:6px 0" }, label,
+    h("input", { type: "number", value: ARBS[key], style: "display:block;width:100%;padding:8px", oninput: (e) => { ARBS[key] = e.target.value; show(); } }));
+  show();
+  return h("section", { class: "card", style: "border-color:var(--red)" }, h("h2", { style: "font-size:16px" }, "Arbitrage scanner: buy shares + sell same future. STUDY ONLY"),
+    box("cash", "Money you have for it ₹"), box("fd", "Your FD rate % to beat"), out,
+    h("div", { class: "note amber", style: "margin-top:8px" }, "Place BOTH orders together with limit prices, same quantity. The gap is not guaranteed money: one order may not fill, margin rises in the last 4 days, a price rise needs extra cash, and a dividend changes the sum. Exit both legs together. Income tax not included."));
+}
 function render() {
   const app = document.getElementById("app"); app.replaceChildren();
-  const T = { intraday: [], equity: [], fno: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
+  const T = { intraday: [], equity: [], fno: [], arb: [], journal: [], market: [] }, put = (t, el) => { if (el) T[t].push(el); };
   const eqDetail = h("details", { class: "card" }, h("summary", { style: "cursor:pointer;font-weight:600" }, "Detailed tables and research cards: swing, positional, watchlist (click a row to open its research card)"));
   window.__INTRA = INTRA; window.__SWING = SWING;
   const ms = marketState(), fi = freshIntraday(INTRA, "intraday"), fs = freshSwing(SWING, "swing");
@@ -935,7 +963,8 @@ function render() {
   const more = h("details", { class: "card" }, h("summary", { style: "font-size:16px;cursor:pointer" }, "Option SELLING (paper trade only): tap to open"), sellingSection(), strategySection());
   more.open = MORE_OPEN; more.addEventListener("toggle", () => { MORE_OPEN = more.open; });
   put("fno", more);
-  put("fno", hedgeSection());
+  put("arb", arbPanel());
+  put("arb", hedgeSection());
   put("fno", hedgeCallPanel());
   put("equity", trendPanel());
   put("equity", momoPanel());
@@ -945,8 +974,8 @@ function render() {
   put("journal", readinessPanel()); put("journal", myTradesPanel()); put("journal", journalSection());
   put("market", backtestSection());
   const M = SWING && SWING.market, nRun = INTRA && INTRA.runners ? INTRA.runners.plans : 0;
-  const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length + (OPT && OPT.calls ? OPT.calls.length : 0), journal: 0, market: 0 };
-  const labels = { intraday: "Intraday", equity: "Equity: swing and positional", fno: "F&O", journal: "Journal", market: "Market and proof" };
+  const counts = { intraday: ir.length + nRun, equity: sr.length + pr.length + wr.length, fno: fi_.length + fsw.length + fpo.length + fwl.length + (OPT && OPT.calls ? OPT.calls.length : 0), journal: 0, market: 0, arb: 0 };
+  const labels = { arb: "Arbitrage", intraday: "Intraday", equity: "Equity: swing and positional", fno: "F&O", journal: "Journal", market: "Market and proof" };
   const valid = (x) => Object.prototype.hasOwnProperty.call(T, x);
   if (!TAB || !valid(TAB)) { const hs = (location.hash || "").slice(1); TAB = valid(hs) ? hs : (ms.open ? "intraday" : "equity"); }
   const bar = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap;margin:12px 0;position:sticky;top:0;z-index:5;background:var(--bg,#0b1020);padding:6px 0" },
