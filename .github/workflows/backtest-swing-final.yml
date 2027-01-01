@@ -1,0 +1,183 @@
+name: backtest-swing-final
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/backtest-swing-final*.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        run: |
+          cat > /tmp/ex.py <<'PY'
+          """Back-test: would a filter on WHICH swing signals to take have made them profitable? Filters use only the day before entry. Places no orders."""
+          import collections, math, os, sys, types, datetime
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import build_site as b
+          sc, swing, run = b.sc, b.swing, b.run
+
+          def mean(x):
+              return sum(x) / len(x) if x else 0.0
+
+          def clustered_t(diffs, dates):
+              """Trades entered on the same day are not independent: judge the difference by entry date."""
+              d = collections.defaultdict(list)
+              for x, k in zip(diffs, dates):
+                  d[k].append(x - mean(diffs))
+              n = len(d)
+              se = math.sqrt(sum(sum(v) ** 2 for v in d.values()) * n / max(n - 1, 1)) / len(diffs) if diffs else 0
+              return mean(diffs) / se if se else 0.0
+
+          FILTERS = ["Nifty above its 50-day average", "Over 60% of stocks above their 50-day average", "Stock in the top 10% for 6-month return",
+                     "Calm stock (daily range under 3%)", "Volume twice normal on the day before entry", "Strong market AND top 10% stock"]
+
+          def avg(v):
+              return sum(v) / len(v)
+
+          def features(bars_by, idx):
+              above, rets = collections.defaultdict(list), collections.defaultdict(list)
+              for s, bars in bars_by.items():
+                  c = [x["c"] for x in bars]
+                  for i in range(126, len(bars)):
+                      above[bars[i]["d"]].append(c[i] > avg(c[i - 49:i + 1]))
+                      rets[bars[i]["d"]].append(c[i] / c[i - 126] - 1)
+              breadth = {d: avg(v) for d, v in above.items()}
+              top = {d: sorted(v)[int(0.9 * (len(v) - 1))] for d, v in rets.items()}
+              ic = [x["c"] for x in idx]
+              nifty = {idx[i]["d"]: ic[i] > avg(ic[i - 49:i + 1]) for i in range(49, len(idx))}
+              return breadth, top, nifty
+
+          def passes(bars, i, breadth, top, nifty):
+              """Which filters the day BEFORE entry (index i) satisfies. None if there is not enough history."""
+              if i < 126:
+                  return None
+              d, c = bars[i]["d"], [x["c"] for x in bars[i - 126:i + 1]]
+              rng = avg([(x["h"] - x["l"]) / x["c"] for x in bars[i - 13:i + 1]])
+              usual = avg([x["v"] for x in bars[i - 50:i]])
+              strong = nifty.get(d, False) and breadth.get(d, 0) > 0.6
+              leader = d in top and c[-1] / c[0] - 1 >= top[d]
+              return [nifty.get(d, False), breadth.get(d, 0) > 0.6, leader, rng < 0.03, usual > 0 and bars[i]["v"] >= 2 * usual, strong and leader]
+
+          def report(title, trades, feats, mid_date):
+              lines = ["", "### " + title, "| Which signals are taken | Trades | Won | Avg R | First half | Second half |", "|---|---|---|---|---|---|"]
+              passed = []
+              def row(name, keep):
+                  if len(keep) < 30:
+                      lines.append("| %s | %d | - | too few | - | - |" % (name, len(keep)))
+                      return
+                  rs = [t["R_net"] for t in keep]
+                  h1 = [t["R_net"] for t in keep if t["entry_date"] < mid_date]
+                  h2 = [t["R_net"] for t in keep if t["entry_date"] >= mid_date]
+                  lines.append("| %s | %d | %.0f%% | %+.3f | %+.3f | %+.3f |" % (name, len(rs), 100 * mean([r > 0 for r in rs]), mean(rs), mean(h1), mean(h2)))
+                  # profitable in both halves, enough trades, and unlikely to be luck (strict, because many filters are tried)
+                  if len(rs) >= 200 and mean(h1) > 0 and mean(h2) > 0 and clustered_t(rs, [t["entry_date"] for t in keep]) > 3.0:
+                      passed.append(name)
+              row("All (as now)", trades)
+              for k, name in enumerate(FILTERS):
+                  row(name, [t for t, f in zip(trades, feats) if f[k]])
+              return lines, passed
+
+          def compare(trades, bars_by, idx):
+              breadth, top, nifty = features(bars_by, idx)
+              pairs = []
+              for t in sorted(trades, key=lambda t: t["entry_date"]):
+                  f = passes(bars_by[t["symbol"]], t["entry_index"] - 1, breadth, top, nifty)
+                  if f:
+                      pairs.append((t, f))
+              dates = sorted(t["entry_date"] for t, _ in pairs)
+              mid_date = dates[len(dates) // 2]
+              out, passed = [], []
+              for name in ["All setups"] + sorted({t["setup"] for t, _ in pairs}):
+                  sel = [(t, f) for t, f in pairs if name == "All setups" or t["setup"] == name]
+                  if len(sel) < 150:
+                      continue
+                  lines, good = report(name, [t for t, _ in sel], [f for _, f in sel], mid_date)
+                  out += lines
+                  passed += ["%s with '%s'" % (name, g) for g in good]
+              out += ["", "VERDICT: " + ("PROFITABLE IN BOTH HALVES: " + "; ".join(passed) if passed else
+                                         "No filter made the swing signals reliably profitable. Do not change the screener.")]
+              return "\n".join(out)
+
+          ORIG = swing.simulate
+
+          def next_open(bars, ind, sig, i, f):
+              return ORIG(bars, ind, dict(sig, entry_type="open"), i, f)
+
+          def wait_for_dip(bars, ind, sig, i, f):
+              """Buy only if price falls half an ATR below the signal close within 3 days. Same stop, target and time limit."""
+              n, stop, limit = len(bars), sig["stop"], bars[i]["c"] - 0.5 * sig["atr"]
+              if limit <= stop:
+                  return {"status": "EXPIRED", "why": "dip level is at the stop"}
+              k0 = next((k for k in range(i + 1, min(i + 4, n)) if bars[k]["l"] <= limit), None)
+              if k0 is None:
+                  return {"status": "EXPIRED" if i + 3 <= n - 1 else "PENDING"}
+              entry = min(limit, bars[k0]["o"])
+              if entry <= stop:
+                  return {"status": "EXPIRED", "why": "opened below the stop"}
+              risk = entry - stop
+              base = {"entry": round(entry, 2), "entry_index": k0, "entry_date": bars[k0]["d"].isoformat(), "risk": round(risk, 4)}
+              for j in range(k0, n):
+                  b, days, px, why = bars[j], j - k0 + 1, None, None
+                  if b["l"] <= stop:
+                      px, why = (min(stop, b["o"]) if j > k0 else stop), "stop"
+                  elif j > k0 and sig["use_target"] and sig["target"] and b["h"] >= sig["target"]:
+                      px, why = max(sig["target"], b["o"]), "target"
+                  elif sig["exit_rule"] in ("sma5", "sma50") and ind[sig["exit_rule"]][j] is not None and (
+                          b["c"] > ind["sma5"][j] if sig["exit_rule"] == "sma5" else b["c"] < ind["sma50"][j]):
+                      px, why = b["c"], "rule"
+                  elif days >= sig["max_days"]:
+                      px, why = b["c"], "time"
+                  if px is not None:
+                      return dict(base, status="CLOSED", exit=round(px, 2), exit_index=j, exit_date=b["d"].isoformat(), reason=why, days=days,
+                                  **swing._r_multiples(entry, px, risk, f["swing"], f))
+              return dict(base, status="OPEN", days=n - k0)
+
+          ENTRIES = (("Entry as now", ORIG), ("Buy at the next open", next_open), ("Wait for a dip, then buy", wait_for_dip))
+
+          def main():
+              now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+              settings = b.load_settings("free/my_settings.json")
+              f = b.ss.engine_config(settings, sc)
+              syms = run.symbols_for(types.SimpleNamespace(symbols=None, limit=None, pause=0.2, top=None, range="5y", no_regime=False))
+              stage1 = sc.fetch_spark(syms, "1y", "1d", 0.2, log=print)[0]
+              top = [s for _, s in swing.liquid_rank(stage1, syms, f)][:f["swing"]["backtest_top"]]
+              bars_by = {}
+              for s in top:
+                  sc.time.sleep(0.2)
+                  try:
+                      bars = swing.daily_bars(sc.parse_chart(sc.yahoo_get(sc.chart_path(s, "5y", "1d")), s), now)
+                  except sc.ScanError:
+                      continue
+                  if len(bars) >= swing.WARMUP + 50 and b.eb.dataquality.check_daily(bars)["ok"]:
+                      bars_by[s] = bars
+              print("usable stocks: %d" % len(bars_by))
+              if len(bars_by) < 100:
+                  raise SystemExit("Too few stocks downloaded; run it again later")
+              idx = run.fetch_index_bars(now, "5y")
+              if not idx:
+                  raise SystemExit("Nifty history did not load; run it again later")
+              text = "## Swing entry back-test (%d stocks, 5 years)" % len(bars_by)
+              for label, sim in ENTRIES:
+                  swing.simulate = sim
+                  res = swing.backtest(bars_by, f, regime=swing.regime_series(idx), progress=print, range_regime=swing.range_series(idx))
+                  trades = [t for name in swing.SETUPS for t in res.get(name, [])]
+                  text += "\n\n## " + label + "\n" + compare(trades, bars_by, idx)
+              swing.simulate = ORIG
+              text += "\n\nAll setups together, after estimated costs. Today's liquid stocks only. Past results do not promise future ones."
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/ex.py
