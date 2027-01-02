@@ -1,0 +1,158 @@
+name: backtest-movers
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/backtest-movers*.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q SQLAlchemy==2.1.9
+      - name: Run the back-test
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: |
+          cat > /tmp/ex.py <<'PY'
+          """Two back-tests on Upstox daily data. 1) Buy at the next open after a 10%+ day. 2) Momentum / gold / cash rotation. No orders."""
+          import datetime as dt, gzip, json, os, statistics, sys, time, urllib.request
+          sys.path[:0] = ["free", "backend", "backend/engine"]
+          import upstox_data as upx
+          import scanner as sc
+
+          COST, SWITCH, CASH, HORIZONS = 0.3, 0.0025, 0.06, (1, 5, 20)
+
+          def daily(key, tok, start):
+              url = "%s/v3/historical-candle/%s/days/1/%s/%s" % (upx.API, upx.urllib.parse.quote(key, safe=""), (dt.date.today() - dt.timedelta(days=1)).isoformat(), start)
+              for attempt in range(3):
+                  try:
+                      time.sleep(1.0)
+                      rows = (upx.get_json(url, tok).get("data") or {}).get("candles") or []
+                      return sorted((dt.date.fromisoformat(c[0][:10]), float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5])) for c in rows)
+                  except upx.UpstoxAuthError:
+                      raise
+                  except upx.UpstoxError:
+                      time.sleep(30 * (attempt + 1))
+              return None
+
+          def events(bars):
+              """(date, {days: net %}, locked) for each 10%+ day. Entry is the NEXT day's open; a huge gap up is treated as not buyable."""
+              out = []
+              for i in range(1, len(bars) - 1):
+                  d, o, h, l, c, v = bars[i]
+                  move = c / bars[i - 1][4] - 1
+                  if not (0.10 <= move <= 0.21 and c >= 20 and c * v >= 5e7):
+                      continue
+                  entry = bars[i + 1][1]
+                  if entry <= 0 or entry / c - 1 >= 0.15 or entry / c - 1 <= -0.25:
+                      continue
+                  res = {}
+                  for n in HORIZONS:
+                      if i + n < len(bars):
+                          res[n] = (bars[i + n][4] / entry - 1) * 100 - COST
+                  out.append((d, res, c >= h and move >= 0.19))
+              return out
+
+          def movers_table(found):
+              if not found:
+                  return "No events found."
+              mid = sorted(e[0] for e in found)[len(found) // 2]
+              lines = ["| Which days | Held | Trades | Won | Average % | Typical (median) % | Worst % | First half % | Second half % |", "|---|---|---|---|---|---|---|---|---|"]
+              for name, keep in (("All 10%+ days", lambda e: True), ("Closed at the 20% limit", lambda e: e[2])):
+                  for n in HORIZONS:
+                      v = [(e[0], e[1][n]) for e in found if keep(e) and n in e[1]]
+                      if len(v) < 30:
+                          continue
+                      r = [x for _, x in v]
+                      h1, h2 = [x for d, x in v if d < mid] or [0], [x for d, x in v if d >= mid] or [0]
+                      lines.append("| %s | %d days | %d | %.0f%% | %+.2f | %+.2f | %+.0f | %+.2f | %+.2f |" % (name, n, len(r), 100 * sum(x > 0 for x in r) / len(r),
+                                   statistics.mean(r), statistics.median(r), min(r), statistics.mean(h1), statistics.mean(h2)))
+              return "\n".join(lines)
+
+          def above_200(series, days):
+              """Month-end decision, acted on the following trading day. series: {date: close}."""
+              have, state, pending, out, hist = None, False, None, [], []
+              for i, d in enumerate(days):
+                  out.append(have)
+                  if pending is not None:
+                      have, pending = pending, None
+                  if d in series:
+                      hist.append(series[d])
+                  if i + 1 < len(days) and days[i + 1].month != d.month and len(hist) >= 200:
+                      pending = hist[-1] > sum(hist[-200:]) / 200.0
+              return out
+
+          def run_plan(days, pick, prices, a, z):
+              """pick[i] = what is held from day i-1 to day i: a price series name or None for cash."""
+              value = peak = 1.0
+              fall, prev, years, switches = 0.0, pick[a], {}, 0
+              for i in range(a + 1, z):
+                  name = pick[i]
+                  before = value
+                  r = (1 + CASH) ** ((days[i] - days[i - 1]).days / 365.0) - 1
+                  if name:
+                      p0, p1 = prices[name].get(days[i - 1]), prices[name].get(days[i])
+                      r = p1 / p0 - 1 if p0 and p1 and abs(p1 / p0 - 1) < 0.35 else 0.0
+                  value *= 1 + r
+                  if name != prev:
+                      value *= 1 - SWITCH
+                      switches, prev = switches + 1, name
+                  years[days[i].year] = years.get(days[i].year, 1.0) * value / before
+                  peak = max(peak, value); fall = min(fall, value / peak - 1)
+              span = (days[z - 1] - days[a]).days / 365.25
+              return (value ** (1 / span) - 1) * 100, fall * 100, (min(years.values()) - 1) * 100, switches
+
+          def rotation_table(nifty, mom, gold):
+              days = sorted(d for d in nifty if d in mom and d in gold)
+              prices = {"mom": mom, "gold": gold, "nifty": nifty}
+              n_ok, m_ok, g_ok = above_200(nifty, days), above_200(mom, days), above_200(gold, days)
+              start = next((i for i in range(len(days)) if None not in (n_ok[i], m_ok[i], g_ok[i])), None)
+              if start is None or len(days) - start < 750:
+                  return "Not enough shared history for the rotation test."
+              plans = (("Nifty, just hold", ["nifty"] * len(days)), ("Momentum, just hold", ["mom"] * len(days)),
+                       ("Your HOLD or CASH rule on momentum", ["mom" if x else None for x in n_ok]),
+                       ("Rotation: momentum, else gold, else cash", ["mom" if m else "gold" if g else None for m, g in zip(m_ok, g_ok)]))
+              mid = start + (len(days) - start) // 2
+              lines = ["%s to %s" % (days[start], days[-1]), "", "| Plan | Period | Return a year | Worst fall | Worst year | Switches |", "|---|---|---|---|---|---|"]
+              for name, pick in plans:
+                  for label, a, z in (("whole", start, len(days)), ("first half", start, mid), ("second half", mid, len(days))):
+                      lines.append("| %s | %s | %.1f%% | %.1f%% | %.1f%% | %d |" % ((name, label) + run_plan(days, pick, prices, a, z)))
+              return "\n".join(lines)
+
+          def main():
+              tok, keys = upx.token(), upx.load_instruments()
+              with urllib.request.urlopen("https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", timeout=60) as r:
+                  master = json.loads(gzip.decompress(r.read()))
+              mom_key = next((x["instrument_key"] for x in master if x.get("segment") == "NSE_INDEX" and all(w in ("%s %s" % (x.get("name", ""), x.get("trading_symbol", ""))).upper() for w in ("200", "30", "MOMENT"))), None)
+              gold_key = next((x["instrument_key"] for x in master if x.get("segment") == "NSE_EQ" and x.get("trading_symbol") == "GOLDBEES"), None)
+              text = "## Rotation back-test\n"
+              nifty, mom, gold = (daily(k, tok, "2015-01-01") if k else None for k in ("NSE_INDEX|Nifty 50", mom_key, gold_key))
+              text += rotation_table(*[{b[0]: b[4] for b in s} for s in (nifty, mom, gold)]) if nifty and mom and gold else "Index or gold ETF history could not be loaded."
+              text += "\n\nCash 6% a year, 0.25% per switch. No tax. Past results do not promise future ones."
+              symbols = [s for s, _ in sc.load_universe("backend/engine/data/universe_nse.txt") if s in keys]
+              found, failed = [], 0
+              for i, s in enumerate(symbols):
+                  bars = daily(keys[s], tok, "2024-01-01")
+                  if bars is None:
+                      failed += 1
+                      continue
+                  found += events(bars)
+                  if i % 100 == 0:
+                      print("%d of %d stocks" % (i, len(symbols)), flush=True)
+              text += "\n\n## Big movers back-test: buy at the next open after a 10%+ day\n" + movers_table(found)
+              text += "\n\n%d stocks, %d failed, since 2024. Cost %.1f%% per trade. Only stocks listed today, so results look better than reality." % (len(symbols), failed, COST)
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 /tmp/ex.py
